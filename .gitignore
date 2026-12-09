@@ -1,0 +1,10 @@
+# 本机运行数据和编译产物。
+*.exe
+*.obj
+*.res
+*.pdb
+*.ilk
+*.log
+settings.ini
+settings.ini.*
+_current_exe_icon.png

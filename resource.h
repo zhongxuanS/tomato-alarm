@@ -1,0 +1,17 @@
+#pragma once
+
+#define IDD_SETTINGS 101
+#define IDI_APP 102
+#define IDC_MINUTES 1001
+#define IDC_STATE 1003
+#define IDC_REMAINING 1004
+#define IDC_GUIDANCE 1005
+#define IDC_ACTION 1006
+#define IDC_APPLY_NOW 1007
+#define IDC_SAVE_STATUS 1008
+#define IDC_TITLE 1010
+#define IDC_SECTION 1011
+#define IDC_UNIT 1012
+#define IDC_FOOTER 1013
+
+#define IDM_EXIT 2002
