@@ -603,9 +603,31 @@ namespace
         }
 
     private:
-        static LRESULT CALLBACK ButtonProcedure(HWND button, UINT message, WPARAM wParam, LPARAM lParam,
-            UINT_PTR subclass, DWORD_PTR)
+        void SetHoveredButton(HWND button)
         {
+            if (hoveredButton_ == button)
+            {
+                return;
+            }
+
+            HWND previous = hoveredButton_;
+            hoveredButton_ = button;
+            if (previous != nullptr)
+            {
+                InvalidateRect(previous, nullptr, FALSE);
+            }
+
+            if (button != nullptr)
+            {
+                InvalidateRect(button, nullptr, FALSE);
+            }
+        }
+
+        static LRESULT CALLBACK ButtonProcedure(HWND button, UINT message, WPARAM wParam, LPARAM lParam,
+            UINT_PTR subclass, DWORD_PTR data)
+        {
+            auto* app = reinterpret_cast<TrayApplication*>(data);
+
             //1. 切换默认按钮时保留自绘样式，避免系统再画一层原生外框。
             if (message == BM_SETSTYLE)
             {
@@ -613,7 +635,31 @@ namespace
             }
             else if (message == WM_NCDESTROY)
             {
+                if (app->hoveredButton_ == button)
+                {
+                    app->hoveredButton_ = nullptr;
+                }
+
                 RemoveWindowSubclass(button, ButtonProcedure, subclass);
+            }
+            else if (message == WM_MOUSEMOVE && IsWindowEnabled(button) && app->hoveredButton_ != button)
+            {
+                //2. 首次移入时跟踪移出消息，只在悬停状态变化时重绘。
+                TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_LEAVE, button, 0 };
+                if (TrackMouseEvent(&tracking))
+                {
+                    app->SetHoveredButton(button);
+                }
+                else
+                {
+                    DWORD error = GetLastError();
+                    WriteLog(L"Warning", L"跟踪按钮悬停失败，保留常规显示。", error);
+                }
+            }
+            else if ((message == WM_MOUSELEAVE || (message == WM_ENABLE && !wParam))
+                && app->hoveredButton_ == button)
+            {
+                app->SetHoveredButton(nullptr);
             }
 
             return DefSubclassProc(button, message, wParam, lParam);
@@ -634,7 +680,7 @@ namespace
                 for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDOK, IDC_APPLY_NOW })
                 {
                     HWND button = GetDlgItem(dialog, control);
-                    if (!SetWindowSubclass(button, ButtonProcedure, 1, 0))
+                    if (!SetWindowSubclass(button, ButtonProcedure, 1, reinterpret_cast<DWORD_PTR>(app)))
                     {
                         WriteLog(L"Warning", L"保留按钮自绘样式失败，控件=" + std::to_wstring(control));
                     }
@@ -706,9 +752,14 @@ namespace
                 return FALSE;
             }
 
-            if (app != nullptr && message == WM_SHOWWINDOW && !wParam && app->shadow_ != nullptr)
+            if (app != nullptr && message == WM_SHOWWINDOW && !wParam)
             {
-                ShowWindow(app->shadow_, SW_HIDE);
+                app->SetHoveredButton(nullptr);
+                if (app->shadow_ != nullptr)
+                {
+                    ShowWindow(app->shadow_, SW_HIDE);
+                }
+
                 return FALSE;
             }
 
@@ -1160,6 +1211,7 @@ namespace
             //1. 立即生效和状态操作用主色，保存到下一轮用次要按钮。
             const bool disabled = (item.itemState & ODS_DISABLED) != 0;
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+            const bool hovered = !disabled && hoveredButton_ == item.hwndItem;
             const bool primary = item.CtlID == IDC_APPLY_NOW || item.CtlID == IDC_ACTION;
             const bool secondary = item.CtlID == IDOK;
             const Gdiplus::Color backdrop = PanelBackground;
@@ -1173,17 +1225,29 @@ namespace
             }
             else if (primary)
             {
-                fill = pressed ? Gdiplus::Color(255, 196, 57, 40) : Gdiplus::Color(255, 207, 69, 49);
+                fill = pressed ? Gdiplus::Color(255, 159, 42, 30)
+                    : hovered ? Gdiplus::Color(255, 178, 48, 36) : Gdiplus::Color(255, 207, 69, 49);
+                border = hovered || pressed ? Gdiplus::Color(255, 123, 45, 31) : border;
                 textColor = RGB(255, 255, 255);
             }
             else if (secondary)
             {
-                fill = pressed ? Gdiplus::Color(255, 235, 239, 232) : Gdiplus::Color(255, 251, 252, 250);
+                fill = pressed ? Gdiplus::Color(255, 210, 222, 201)
+                    : hovered ? Gdiplus::Color(255, 224, 234, 215) : Gdiplus::Color(255, 251, 252, 250);
+                border = hovered || pressed ? Gdiplus::Color(255, 85, 111, 73) : border;
                 textColor = RGB(53, 69, 59);
             }
-            else if (pressed)
+            else if (pressed || hovered)
             {
-                fill = Gdiplus::Color(255, 230, 234, 226);
+                fill = pressed ? Gdiplus::Color(255, 210, 222, 201) : Gdiplus::Color(255, 224, 234, 215);
+                border = Gdiplus::Color(255, 85, 111, 73);
+                textColor = RGB(36, 48, 44);
+                if (item.CtlID == IDCANCEL)
+                {
+                    fill = pressed ? Gdiplus::Color(255, 159, 42, 30) : Gdiplus::Color(255, 207, 69, 49);
+                    border = Gdiplus::Color(255, 123, 45, 31);
+                    textColor = RGB(255, 255, 255);
+                }
             }
 
             Gdiplus::Graphics graphics(item.hDC);
@@ -1197,7 +1261,7 @@ namespace
             //2. 关闭和最小化按钮直接画线条，不额外绘制外框。
             if (item.CtlID == IDCANCEL || item.CtlID == IDC_MINIMIZE)
             {
-                if (pressed)
+                if (pressed || hovered)
                 {
                     DrawRoundedRectangle(graphics, Gdiplus::RectF(item.rcItem.left + 1.0f,
                         item.rcItem.top + 1.0f, width - 2, height - 2), 0, fill, border);
@@ -1206,7 +1270,8 @@ namespace
                 const float centerX = item.rcItem.left + width / 2;
                 const float centerY = item.rcItem.top + height / 2;
                 const float radius = height * 0.18f;
-                Gdiplus::Pen pen(Gdiplus::Color(255, 105, 115, 112), height / 24);
+                Gdiplus::Pen pen(Gdiplus::Color(255, GetRValue(textColor), GetGValue(textColor),
+                    GetBValue(textColor)), height / 24);
                 pen.SetStartCap(Gdiplus::LineCapSquare);
                 pen.SetEndCap(Gdiplus::LineCapSquare);
                 if (item.CtlID == IDC_MINIMIZE)
@@ -1410,6 +1475,7 @@ namespace
         HFONT pixelInputFont_ = nullptr;
         bool pixelFontReady_ = false;
         HWND dialog_ = nullptr;
+        HWND hoveredButton_ = nullptr;
         HWND shadow_ = nullptr;
         int shadowPadding_ = 0;
         bool statusError_ = false;
