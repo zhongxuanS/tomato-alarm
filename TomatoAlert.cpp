@@ -412,7 +412,7 @@ namespace
 
             if (previous != countdown_.State())
             {
-                WriteLog(L"Info", L"本轮到时，托盘像素番茄闹钟每半秒亮灭一次。");
+                WriteLog(L"Info", L"本轮到时，开始累计休息时间，托盘像素番茄闹钟每半秒亮灭一次。");
             }
 
             RefreshTray(now);
@@ -484,9 +484,16 @@ namespace
         void ShowTrayMenu(POINT point)
         {
             //1. 菜单保留文字名称和系统交互，只接管外观绘制。
-            wchar_t nextLabel[] = L"开始下一个番茄钟";
+            wchar_t nextLabel[128] = L"开始下一个番茄钟";
+            const ULONGLONG menuNow = GetTickCount64();
+            if (countdown_.RemainingSeconds(menuNow) == 0)
+            {
+                const std::uint64_t seconds = countdown_.RestSeconds(menuNow);
+                swprintf_s(nextLabel, L"开始下一轮（已休息 %llu 分 %llu 秒）", seconds / 60, seconds % 60);
+            }
+
             wchar_t exitLabel[] = L"退出";
-            MSAAMENUINFO nextInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(nextLabel) - 1), nextLabel };
+            MSAAMENUINFO nextInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::wcslen(nextLabel)), nextLabel };
             MSAAMENUINFO exitInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(exitLabel) - 1), exitLabel };
             HMENU menu = CreatePopupMenu();
             if (menu == nullptr || !AppendMenuW(menu, MF_STRING, IDM_NEXT, nextLabel)
@@ -1182,7 +1189,7 @@ namespace
             Gdiplus::SolidBrush background(PanelBackground);
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
-            if (timer && countdown_.State() != ReminderState::Resting)
+            if (timer)
             {
                 DrawPixelTime(graphics, label, Gdiplus::Rect(item.rcItem.left, item.rcItem.top,
                     item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top), color);
@@ -1337,22 +1344,22 @@ namespace
             const wchar_t* title = L"正在计时";
             const wchar_t* guidance = L"本轮结束后会提醒你休息。";
             const wchar_t* action = L"等待本轮结束";
-            const unsigned int seconds = countdown_.RemainingSeconds(now);
+            const std::uint64_t seconds = state == ReminderState::Running
+                ? countdown_.RemainingSeconds(now) : countdown_.RestSeconds(now);
             wchar_t remaining[32]{};
-            swprintf_s(remaining, L"%02u:%02u", seconds / 60, seconds % 60);
+            swprintf_s(remaining, L"%02llu:%02llu", seconds / 60, seconds % 60);
 
             if (state == ReminderState::Alerting)
             {
-                title = L"该休息了";
+                title = L"已休息（提醒中）";
                 guidance = L"点击“开始休息”停止提醒。";
                 action = L"开始休息";
             }
             else if (state == ReminderState::Resting)
             {
-                title = L"正在休息";
+                title = L"已休息";
                 guidance = L"休息好了，再开始下一轮。";
                 action = L"开始下一轮";
-                wcscpy_s(remaining, L"休息中");
             }
 
             //2. 文字变化时才重绘，避免半秒刷新造成面板闪烁。

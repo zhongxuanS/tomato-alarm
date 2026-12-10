@@ -57,6 +57,19 @@ public:
         return seconds;
     }
 
+    std::uint64_t RestSeconds(std::uint64_t now) const
+    {
+        std::uint64_t seconds = 0;
+
+        //1. 从本轮到时开始计算，停止提醒或延迟刷新都不改变休息起点。
+        if (now >= deadline_)
+        {
+            seconds = (now - deadline_) / 1000;
+        }
+
+        return seconds;
+    }
+
     void Advance(std::uint64_t now)
     {
         if (state_ == ReminderState::Running && now >= deadline_)
