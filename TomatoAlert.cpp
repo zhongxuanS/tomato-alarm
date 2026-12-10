@@ -971,7 +971,7 @@ namespace
             graphics.DrawRectangle(&frame, 1, 1, client.right - 3, client.bottom - 3);
 
             //1. 用分隔线区分计时和设置，只为输入框绘制边框。
-            RECT divider{ 12, 74, 172, 74 };
+            RECT divider{ 12, 78, 172, 78 };
             RECT input{ 80, 81, 110, 96 };
             MapDialogRect(dialog_, &divider);
             MapDialogRect(dialog_, &input);
