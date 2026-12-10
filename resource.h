@@ -18,3 +18,4 @@
 #define IDC_FOOTER 1013
 
 #define IDM_EXIT 2002
+#define IDM_NEXT 2003

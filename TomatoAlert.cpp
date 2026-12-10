@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 #include <objidl.h>
+#include <oleacc.h>
 #include <gdiplus.h>
 
 #include <algorithm>
@@ -445,11 +446,51 @@ namespace
             return dialog_ != nullptr && IsDialogMessageW(dialog_, &message);
         }
 
-        void ShowExitMenu(POINT point)
+        void MeasureTrayMenu(MEASUREITEMSTRUCT& item)
         {
-            //1. 右键只保留退出，打开面板仍使用单击。
+            const UINT size = static_cast<UINT>(PanelTextSize());
+            const auto* entry = reinterpret_cast<const MSAAMENUINFO*>(item.itemData);
+            item.itemWidth = size * (entry->cchWText + 2);
+            item.itemHeight = size * 2;
+        }
+
+        void DrawTrayMenu(const DRAWITEMSTRUCT& item)
+        {
+            //1. 菜单沿用面板的像素字体和配色，选中项用番茄红突出显示。
+            const bool selected = (item.itemState & ODS_SELECTED) != 0;
+            const Gdiplus::Color fill = selected ? Gdiplus::Color(255, 207, 69, 49) : PanelBackground;
+            const Gdiplus::Color text = selected
+                ? Gdiplus::Color(255, 255, 255, 255) : Gdiplus::Color(255, 36, 48, 44);
+            Gdiplus::Graphics graphics(item.hDC);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+            const Gdiplus::RectF bounds(static_cast<float>(item.rcItem.left),
+                static_cast<float>(item.rcItem.top), static_cast<float>(item.rcItem.right - item.rcItem.left),
+                static_cast<float>(item.rcItem.bottom - item.rcItem.top));
+            DrawRoundedRectangle(graphics, bounds, 0, fill, Gdiplus::Color(255, 65, 73, 57));
+
+            //2. 保留系统菜单的键盘导航，文字和高亮区域由程序绘制。
+            const float size = PanelTextSize();
+            Gdiplus::Font font(pixelFontReady_ ? L"Fusion Pixel 12px Prop zh-Hans" : L"Microsoft YaHei UI",
+                size, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel, pixelFontReady_ ? &pixelFonts_ : nullptr);
+            Gdiplus::SolidBrush brush(text);
+            Gdiplus::StringFormat format;
+            format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintSingleBitPerPixelGridFit);
+            const auto* entry = reinterpret_cast<const MSAAMENUINFO*>(item.itemData);
+            graphics.DrawString(entry->pszWText, -1, &font, Gdiplus::RectF(bounds.X + size / 2,
+                bounds.Y, bounds.Width - size, bounds.Height), &format, &brush);
+        }
+
+        void ShowTrayMenu(POINT point)
+        {
+            //1. 菜单保留文字名称和系统交互，只接管外观绘制。
+            wchar_t nextLabel[] = L"开始下一个番茄钟";
+            wchar_t exitLabel[] = L"退出";
+            MSAAMENUINFO nextInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(nextLabel) - 1), nextLabel };
+            MSAAMENUINFO exitInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(exitLabel) - 1), exitLabel };
             HMENU menu = CreatePopupMenu();
-            if (menu == nullptr || !AppendMenuW(menu, MF_STRING, IDM_EXIT, L"退出"))
+            if (menu == nullptr || !AppendMenuW(menu, MF_STRING, IDM_NEXT, nextLabel)
+                || !AppendMenuW(menu, MF_STRING, IDM_EXIT, exitLabel))
             {
                 DWORD error = GetLastError();
                 if (menu != nullptr)
@@ -457,7 +498,35 @@ namespace
                     DestroyMenu(menu);
                 }
 
-                WriteLog(L"Error", L"创建托盘退出菜单失败。", error);
+                WriteLog(L"Error", L"创建托盘菜单失败。", error);
+                return;
+            }
+
+            HBRUSH background = CreateSolidBrush(RGB(241, 245, 239));
+            MENUINFO style{};
+            style.cbSize = sizeof(style);
+            style.fMask = MIM_BACKGROUND | MIM_STYLE;
+            style.hbrBack = background;
+            style.dwStyle = MNS_NOCHECK;
+            MENUITEMINFOW itemStyle{};
+            itemStyle.cbSize = sizeof(itemStyle);
+            itemStyle.fMask = MIIM_FTYPE | MIIM_DATA;
+            itemStyle.fType = MFT_OWNERDRAW;
+            itemStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&nextInfo);
+            MENUITEMINFOW exitStyle = itemStyle;
+            exitStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&exitInfo);
+            if (background == nullptr || !SetMenuInfo(menu, &style)
+                || !SetMenuItemInfoW(menu, IDM_NEXT, FALSE, &itemStyle)
+                || !SetMenuItemInfoW(menu, IDM_EXIT, FALSE, &exitStyle))
+            {
+                DWORD error = GetLastError();
+                DestroyMenu(menu);
+                if (background != nullptr)
+                {
+                    DeleteObject(background);
+                }
+
+                WriteLog(L"Error", L"设置像素托盘菜单失败。", error);
                 return;
             }
 
@@ -483,6 +552,7 @@ namespace
                 {
                     DWORD error = GetLastError();
                     DestroyMenu(menu);
+                    DeleteObject(background);
                     WriteLog(L"Error", L"获取鼠标位置失败，取消显示托盘菜单。", error);
                     return;
                 }
@@ -493,8 +563,21 @@ namespace
                 TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_RIGHTALIGN | TPM_BOTTOMALIGN | TPM_VERTICAL,
                 point.x, point.y, window, exclusion);
             DestroyMenu(menu);
+            DeleteObject(background);
             PostMessageW(window, WM_NULL, 0, 0);
-            if (command == IDM_EXIT)
+
+            //3. 直接开始完整的下一轮，不必先进入休息。
+            if (command == IDM_NEXT)
+            {
+                const ULONGLONG now = GetTickCount64();
+                countdown_.ApplyIntervalMinutes(countdown_.IntervalMinutes(), now);
+                WriteLog(L"Info", L"通过托盘开始下一个番茄钟，间隔分钟="
+                    + std::to_wstring(countdown_.IntervalMinutes()));
+                SetPanelStatus(L"新一轮已开始，到时提醒你休息。");
+                RefreshTray(now);
+                RefreshPanel(now);
+            }
+            else if (command == IDM_EXIT)
             {
                 PostMessageW(window, WM_CLOSE, 0, 0);
             }
@@ -1361,6 +1444,22 @@ namespace
 
         switch (message)
         {
+        case WM_MEASUREITEM:
+            if (reinterpret_cast<MEASUREITEMSTRUCT*>(lParam)->CtlType == ODT_MENU)
+            {
+                app->MeasureTrayMenu(*reinterpret_cast<MEASUREITEMSTRUCT*>(lParam));
+                return TRUE;
+            }
+            break;
+
+        case WM_DRAWITEM:
+            if (reinterpret_cast<DRAWITEMSTRUCT*>(lParam)->CtlType == ODT_MENU)
+            {
+                app->DrawTrayMenu(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
+                return TRUE;
+            }
+            break;
+
         case WM_TIMER:
             if (wParam == TimerId)
             {
@@ -1376,7 +1475,7 @@ namespace
             else if (LOWORD(lParam) == WM_CONTEXTMENU)
             {
                 POINT point{ GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam) };
-                app->ShowExitMenu(point);
+                app->ShowTrayMenu(point);
             }
             return 0;
 
