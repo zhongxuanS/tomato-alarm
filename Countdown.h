@@ -6,8 +6,7 @@
 enum class ReminderState
 {
     Running,
-    Alerting,
-    Resting
+    Alerting
 };
 
 class Countdown
@@ -61,7 +60,7 @@ public:
     {
         std::uint64_t seconds = 0;
 
-        //1. 从本轮到时开始计算，停止提醒或延迟刷新都不改变休息起点。
+        //1. 从本轮到期开始累计休息，重新计时后使用新的截止时间。
         if (now >= deadline_)
         {
             seconds = (now - deadline_) / 1000;
@@ -83,12 +82,8 @@ public:
         //1. 先判断是否到时，避免点击恰好发生在刷新之前。
         Advance(now);
 
-        //2. 到时点击进入休息，休息中点击才开始下一轮。
+        //2. 到期后一次点击就重新计时，同时清零并停止休息计时。
         if (state_ == ReminderState::Alerting)
-        {
-            state_ = ReminderState::Resting;
-        }
-        else if (state_ == ReminderState::Resting)
         {
             Start(now);
         }

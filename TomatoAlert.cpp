@@ -452,6 +452,23 @@ namespace
             const auto* entry = reinterpret_cast<const MSAAMENUINFO*>(item.itemData);
             item.itemWidth = size * (entry->cchWText + 2);
             item.itemHeight = size * 2;
+
+            //1. 按实际字体测量菜单文字，避免数字按汉字宽度计算。
+            Gdiplus::Graphics graphics(window);
+            Gdiplus::Font font(pixelFontReady_ ? L"Fusion Pixel 12px Prop zh-Hans" : L"Microsoft YaHei UI",
+                static_cast<float>(size), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel,
+                pixelFontReady_ ? &pixelFonts_ : nullptr);
+            Gdiplus::RectF bounds;
+            const Gdiplus::Status status = graphics.MeasureString(entry->pszWText,
+                static_cast<INT>(entry->cchWText), &font, Gdiplus::PointF(0, 0), &bounds);
+            if (status == Gdiplus::Ok)
+            {
+                item.itemWidth = static_cast<UINT>(bounds.Width + size + 1);
+            }
+            else
+            {
+                WriteLog(L"Warning", L"测量菜单文字失败，保留按字数计算的宽度，GDI+ 状态码。", status);
+            }
         }
 
         void DrawTrayMenu(const DRAWITEMSTRUCT& item)
@@ -484,12 +501,12 @@ namespace
         void ShowTrayMenu(POINT point)
         {
             //1. 菜单保留文字名称和系统交互，只接管外观绘制。
-            wchar_t nextLabel[128] = L"开始下一个番茄钟";
+            wchar_t nextLabel[128] = L"开始计时";
             const ULONGLONG menuNow = GetTickCount64();
             if (countdown_.RemainingSeconds(menuNow) == 0)
             {
                 const std::uint64_t seconds = countdown_.RestSeconds(menuNow);
-                swprintf_s(nextLabel, L"开始下一轮（已休息 %llu 分 %llu 秒）", seconds / 60, seconds % 60);
+                swprintf_s(nextLabel, L"开始计时（休息 %02llu:%02llu）", seconds / 60, seconds % 60);
             }
 
             wchar_t exitLabel[] = L"退出";
@@ -573,12 +590,12 @@ namespace
             DeleteObject(background);
             PostMessageW(window, WM_NULL, 0, 0);
 
-            //3. 直接开始完整的下一轮，不必先进入休息。
+            //3. 开始计时直接开始完整的新番茄，同时清零休息计时。
             if (command == IDM_NEXT)
             {
                 const ULONGLONG now = GetTickCount64();
                 countdown_.ApplyIntervalMinutes(countdown_.IntervalMinutes(), now);
-                WriteLog(L"Info", L"通过托盘开始下一个番茄钟，间隔分钟="
+                WriteLog(L"Info", L"通过托盘开始计时，休息计时已清零，间隔分钟="
                     + std::to_wstring(countdown_.IntervalMinutes()));
                 SetPanelStatus(L"新一轮已开始，到时提醒你休息。");
                 RefreshTray(now);
@@ -684,7 +701,7 @@ namespace
                 SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(app));
                 SetDlgItemInt(dialog, IDC_MINUTES, app->countdown_.IntervalMinutes(), FALSE);
                 SendDlgItemMessageW(dialog, IDC_MINUTES, EM_SETLIMITTEXT, 63, 0);
-                for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDOK, IDC_APPLY_NOW })
+                for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDOK })
                 {
                     HWND button = GetDlgItem(dialog, control);
                     if (!SetWindowSubclass(button, ButtonProcedure, 1, reinterpret_cast<DWORD_PTR>(app)))
@@ -860,36 +877,7 @@ namespace
                     return TRUE;
                 }
 
-                if (command == IDC_ACTION)
-                {
-                    const ULONGLONG now = GetTickCount64();
-                    const ReminderState previous = app->countdown_.State();
-                    app->countdown_.Click(now);
-                    if (previous != app->countdown_.State())
-                    {
-                        WriteLog(L"Info", app->countdown_.State() == ReminderState::Resting
-                            ? L"点击开始休息，停止提醒。"
-                            : L"点击开始下一轮，间隔分钟=" + std::to_wstring(app->countdown_.IntervalMinutes()));
-                    }
-
-                    if (previous != app->countdown_.State())
-                    {
-                        app->SetPanelStatus(app->countdown_.State() == ReminderState::Resting
-                            ? L"已停止提醒，休息好了再开始下一轮。"
-                            : L"新一轮已开始，结束后会提醒你休息。");
-                    }
-
-                    app->RefreshTray(now);
-                    app->RefreshPanel(now);
-                    if (previous != app->countdown_.State() && app->countdown_.State() == ReminderState::Running)
-                    {
-                        app->HideToTray();
-                    }
-
-                    return TRUE;
-                }
-
-                if (command == IDOK || command == IDC_APPLY_NOW)
+                if (command == IDOK || command == IDC_ACTION)
                 {
                     wchar_t text[64]{};
                     GetDlgItemTextW(dialog, IDC_MINUTES, text, static_cast<int>(std::size(text)));
@@ -908,14 +896,14 @@ namespace
                         return TRUE;
                     }
 
-                    //3. 先保存成功，再按所选方式更新计时，失败时保留原状态。
+                    //3. 先保存时长，再开始计时或留到下轮使用，保存失败不改变计时。
                     const ULONGLONG now = GetTickCount64();
                     std::wstring status;
-                    if (command == IDC_APPLY_NOW)
+                    if (command == IDC_ACTION)
                     {
                         app->countdown_.ApplyIntervalMinutes(minutes, now);
-                        status = L"已保存：重新计时 " + std::to_wstring(minutes) + L" 分钟。";
-                        WriteLog(L"Info", L"已保存间隔，立即重新计时，分钟=" + std::to_wstring(minutes));
+                        status = L"已保存：开始计时 " + std::to_wstring(minutes) + L" 分钟。";
+                        WriteLog(L"Info", L"已保存时长并开始计时，休息计时已清零，分钟=" + std::to_wstring(minutes));
                     }
                     else
                     {
@@ -927,7 +915,7 @@ namespace
                     app->SetPanelStatus(status);
                     app->RefreshTray(now);
                     app->RefreshPanel(now);
-                    if (command == IDC_APPLY_NOW)
+                    if (command == IDC_ACTION)
                     {
                         app->HideToTray();
                     }
@@ -1174,7 +1162,7 @@ namespace
             }
             else if (item.CtlID == IDC_STATE)
             {
-                color = countdown_.State() == ReminderState::Resting
+                color = countdown_.State() == ReminderState::Alerting
                     ? Gdiplus::Color(255, 38, 126, 91) : Gdiplus::Color(255, 207, 69, 49);
             }
             else if (item.CtlID == IDC_SAVE_STATUS && statusError_)
@@ -1189,6 +1177,20 @@ namespace
             Gdiplus::SolidBrush background(PanelBackground);
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
+
+            // 间隔标签和单位沿用输入框字体，按相同字高居中。
+            if (item.CtlID == IDC_SECTION || item.CtlID == IDC_UNIT)
+            {
+                graphics.Flush(Gdiplus::FlushIntentionSync);
+                HFONT inputFont = reinterpret_cast<HFONT>(SendDlgItemMessageW(dialog_, IDC_MINUTES, WM_GETFONT, 0, 0));
+                SelectObject(item.hDC, inputFont);
+                SetBkMode(item.hDC, TRANSPARENT);
+                SetTextColor(item.hDC, RGB(color.GetR(), color.GetG(), color.GetB()));
+                RECT bounds = item.rcItem;
+                DrawTextW(item.hDC, label, -1, &bounds, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                return;
+            }
+
             if (timer)
             {
                 DrawPixelTime(graphics, label, Gdiplus::Rect(item.rcItem.left, item.rcItem.top,
@@ -1215,11 +1217,11 @@ namespace
 
         void DrawPanelButton(const DRAWITEMSTRUCT& item)
         {
-            //1. 立即生效和状态操作用主色，保存到下一轮用次要按钮。
+            //1. 开始计时用主色，保存到下一轮用次要按钮。
             const bool disabled = (item.itemState & ODS_DISABLED) != 0;
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
             const bool hovered = !disabled && hoveredButton_ == item.hwndItem;
-            const bool primary = item.CtlID == IDC_APPLY_NOW || item.CtlID == IDC_ACTION;
+            const bool primary = item.CtlID == IDC_ACTION;
             const bool secondary = item.CtlID == IDOK;
             const Gdiplus::Color backdrop = PanelBackground;
             Gdiplus::Color fill = backdrop;
@@ -1343,7 +1345,6 @@ namespace
             const ReminderState state = countdown_.State();
             const wchar_t* title = L"正在计时";
             const wchar_t* guidance = L"本轮结束后会提醒你休息。";
-            const wchar_t* action = L"等待本轮结束";
             const std::uint64_t seconds = state == ReminderState::Running
                 ? countdown_.RemainingSeconds(now) : countdown_.RestSeconds(now);
             wchar_t remaining[32]{};
@@ -1351,15 +1352,8 @@ namespace
 
             if (state == ReminderState::Alerting)
             {
-                title = L"已休息（提醒中）";
-                guidance = L"点击“开始休息”停止提醒。";
-                action = L"开始休息";
-            }
-            else if (state == ReminderState::Resting)
-            {
-                title = L"已休息";
-                guidance = L"休息好了，再开始下一轮。";
-                action = L"开始下一轮";
+                title = L"休息计时";
+                guidance = L"休息好了，点击“开始计时”。";
             }
 
             //2. 文字变化时才重绘，避免半秒刷新造成面板闪烁。
@@ -1377,10 +1371,6 @@ namespace
             updateText(IDC_STATE, title);
             updateText(IDC_REMAINING, remaining);
             updateText(IDC_GUIDANCE, guidance);
-            updateText(IDC_ACTION, action);
-            EnableWindow(GetDlgItem(dialog_, IDC_ACTION), state != ReminderState::Running);
-            ShowWindow(GetDlgItem(dialog_, IDC_ACTION), state == ReminderState::Running ? SW_HIDE : SW_SHOW);
-            ShowWindow(GetDlgItem(dialog_, IDC_GUIDANCE), state == ReminderState::Running ? SW_SHOW : SW_HIDE);
         }
 
         void RefreshTray(ULONGLONG now)
@@ -1396,12 +1386,6 @@ namespace
                 label = (now / 500) % 2 == 0 ? L"tomato-clock" : L"blank";
                 tooltip = L"番茄闹钟提醒你：该休息啦！单击打开面板";
                 color = Gdiplus::Color(255, 236, 67, 64);
-            }
-            else if (countdown_.State() == ReminderState::Resting)
-            {
-                label = L"pause";
-                tooltip = L"正在休息，单击打开面板，开始下一轮（" + std::to_wstring(countdown_.IntervalMinutes()) + L" 分钟）";
-                color = Gdiplus::Color(255, 78, 88, 105);
             }
 
             const int size = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
