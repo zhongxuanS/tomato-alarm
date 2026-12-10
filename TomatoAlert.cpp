@@ -19,6 +19,7 @@ namespace
 {
     constexpr UINT TrayMessage = WM_APP + 1;
     constexpr UINT_PTR TimerId = 1;
+    const Gdiplus::Color PanelBackground(255, 241, 245, 239);
     std::wstring logPath;
 
     void WriteLog(const wchar_t* level, const std::wstring& message, DWORD code = ERROR_SUCCESS)
@@ -456,7 +457,7 @@ namespace
                 SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(app));
                 SetDlgItemInt(dialog, IDC_MINUTES, app->countdown_.IntervalMinutes(), FALSE);
                 SendDlgItemMessageW(dialog, IDC_MINUTES, EM_SETLIMITTEXT, 63, 0);
-                for (int control : { IDCANCEL, IDC_ACTION, IDOK, IDC_APPLY_NOW })
+                for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDOK, IDC_APPLY_NOW })
                 {
                     HWND button = GetDlgItem(dialog, control);
                     if (!SetWindowSubclass(button, ButtonProcedure, 1, 0))
@@ -509,8 +510,21 @@ namespace
                 SetWindowPos(dialog, HWND_TOP, workArea.left + (workArea.right - workArea.left - bounds.right + bounds.left) / 2,
                     workArea.top + (workArea.bottom - workArea.top - bounds.bottom + bounds.top) / 2,
                     0, 0, SWP_NOSIZE);
+                app->CreatePanelShadow();
                 SetForegroundWindow(dialog);
                 SetFocus(GetDlgItem(dialog, IDC_MINUTES));
+                return FALSE;
+            }
+
+            if (app != nullptr && message == WM_WINDOWPOSCHANGED)
+            {
+                app->SyncPanelShadow();
+                return FALSE;
+            }
+
+            if (app != nullptr && message == WM_SHOWWINDOW && !wParam && app->shadow_ != nullptr)
+            {
+                ShowWindow(app->shadow_, SW_HIDE);
                 return FALSE;
             }
 
@@ -559,13 +573,19 @@ namespace
             {
                 POINT point{ GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
                 ScreenToClient(dialog, &point);
-                RECT header{ 0, 0, 150, 23 };
+                RECT header{ 0, 0, 130, 23 };
                 MapDialogRect(dialog, &header);
                 if (PtInRect(&header, point))
                 {
                     SetWindowLongPtrW(dialog, DWLP_MSGRESULT, HTCAPTION);
                     return TRUE;
                 }
+            }
+
+            if (message == WM_SYSCOMMAND && app != nullptr && (wParam & 0xFFF0) == SC_MINIMIZE)
+            {
+                app->HideToTray();
+                return TRUE;
             }
 
             if (message == WM_CLOSE && app != nullptr)
@@ -577,6 +597,7 @@ namespace
             if (message == WM_NCDESTROY && app != nullptr)
             {
                 app->dialog_ = nullptr;
+                app->shadow_ = nullptr;
                 SetWindowLongPtrW(dialog, DWLP_USER, 0);
                 return FALSE;
             }
@@ -588,6 +609,12 @@ namespace
                 {
                     WriteLog(L"Info", L"点击关闭，退出休息提醒。");
                     PostMessageW(app->window, WM_CLOSE, 0, 0);
+                    return TRUE;
+                }
+
+                if (command == IDC_MINIMIZE)
+                {
+                    app->HideToTray();
                     return TRUE;
                 }
 
@@ -675,14 +702,14 @@ namespace
             //1. 托盘可用后再隐藏面板，避免计时仍在继续却找不到入口。
             if (!registered_)
             {
-                SetPanelStatus(L"计时已开始，但托盘暂不可用，窗口将保持打开。", true);
-                WriteLog(L"Warning", L"计时已开始，但托盘暂不可用，保留提醒面板。");
+                SetPanelStatus(L"托盘暂不可用，窗口将保持打开。", true);
+                WriteLog(L"Warning", L"托盘暂不可用，保留提醒面板及当前状态。");
                 return;
             }
 
             ShowWindow(dialog_, SW_HIDE);
 
-            WriteLog(L"Info", L"已收起到托盘，继续计时。");
+            WriteLog(L"Info", L"已收起到托盘，当前提醒状态不变。");
         }
 
         void SetPanelStatus(const std::wstring& text, bool error = false)
@@ -690,6 +717,142 @@ namespace
             statusError_ = error;
             SetDlgItemTextW(dialog_, IDC_SAVE_STATUS, text.c_str());
             InvalidateRect(GetDlgItem(dialog_, IDC_SAVE_STATUS), nullptr, TRUE);
+        }
+
+        void CreatePanelShadow()
+        {
+            //1. 阴影单独绘制在四周，不改变面板尺寸，也不接收鼠标和焦点。
+            RECT bounds{};
+            if (!GetWindowRect(dialog_, &bounds))
+            {
+                DWORD error = GetLastError();
+                WriteLog(L"Warning", L"读取面板位置失败，跳过阴影。", error);
+                return;
+            }
+
+            RECT margin{ 0, 0, 8, 8 };
+            RECT corner{ 0, 0, 12, 12 };
+            MapDialogRect(dialog_, &margin);
+            MapDialogRect(dialog_, &corner);
+            shadowPadding_ = (std::max)(margin.right, margin.bottom);
+            const int panelWidth = bounds.right - bounds.left;
+            const int panelHeight = bounds.bottom - bounds.top;
+            const int width = panelWidth + shadowPadding_ * 2;
+            const int height = panelHeight + shadowPadding_ * 2;
+            shadow_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                L"TomatoAlert.Shadow", nullptr, WS_POPUP, bounds.left - shadowPadding_, bounds.top - shadowPadding_,
+                width, height, dialog_, nullptr, instance, nullptr);
+            if (shadow_ == nullptr)
+            {
+                DWORD error = GetLastError();
+                WriteLog(L"Warning", L"创建阴影窗口失败，保留正常面板。", error);
+                return;
+            }
+
+            //2. 使用带透明度的位图叠加圆角层，形成均匀的四边柔和阴影。
+            BITMAPINFO information{};
+            information.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            information.bmiHeader.biWidth = width;
+            information.bmiHeader.biHeight = -height;
+            information.bmiHeader.biPlanes = 1;
+            information.bmiHeader.biBitCount = 32;
+            information.bmiHeader.biCompression = BI_RGB;
+            HDC memory = CreateCompatibleDC(nullptr);
+            void* pixels = nullptr;
+            HBITMAP surface = memory != nullptr
+                ? CreateDIBSection(memory, &information, DIB_RGB_COLORS, &pixels, nullptr, 0) : nullptr;
+            if (surface == nullptr)
+            {
+                if (memory != nullptr)
+                {
+                    DeleteDC(memory);
+                }
+
+                DestroyWindow(shadow_);
+                shadow_ = nullptr;
+                WriteLog(L"Warning", L"分配阴影位图失败，保留正常面板。");
+                return;
+            }
+
+            HGDIOBJ previous = SelectObject(memory, surface);
+            Gdiplus::Status status = Gdiplus::Ok;
+            {
+                Gdiplus::Bitmap bitmap(width, height, width * 4, PixelFormat32bppPARGB,
+                    static_cast<BYTE*>(pixels));
+                status = bitmap.GetLastStatus();
+                if (status == Gdiplus::Ok)
+                {
+                    Gdiplus::Graphics graphics(&bitmap);
+                    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+                    graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
+                    const float radius = (std::max)(corner.right, corner.bottom) / 2.0f;
+                    for (int spread = shadowPadding_; spread >= 1; --spread)
+                    {
+                        const BYTE alpha = static_cast<BYTE>(1 + 4 * (shadowPadding_ - spread) / shadowPadding_);
+                        DrawRoundedRectangle(graphics, Gdiplus::RectF(
+                            static_cast<float>(shadowPadding_ - spread), static_cast<float>(shadowPadding_ - spread),
+                            static_cast<float>(panelWidth + spread * 2), static_cast<float>(panelHeight + spread * 2)),
+                            radius + static_cast<float>(spread), Gdiplus::Color(alpha, 20, 33, 25), Gdiplus::Color(0, 0, 0, 0));
+                    }
+
+                    // 面板覆盖范围完全透明，阴影窗口不会压暗内容和圆角内部。
+                    graphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+                    DrawRoundedRectangle(graphics, Gdiplus::RectF(static_cast<float>(shadowPadding_),
+                        static_cast<float>(shadowPadding_), static_cast<float>(panelWidth), static_cast<float>(panelHeight)),
+                        radius, Gdiplus::Color(0, 0, 0, 0), Gdiplus::Color(0, 0, 0, 0));
+                    graphics.Flush(Gdiplus::FlushIntentionSync);
+                    status = graphics.GetLastStatus();
+                }
+            }
+
+            //3. 阴影只生成一次，拖动和收起时复用位图并更新窗口位置。
+            POINT destination{ bounds.left - shadowPadding_, bounds.top - shadowPadding_ };
+            POINT origin{};
+            SIZE size{ width, height };
+            BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+            BOOL updated = status == Gdiplus::Ok
+                && UpdateLayeredWindow(shadow_, nullptr, &destination, &size, memory, &origin, 0, &blend, ULW_ALPHA);
+            DWORD error = !updated && status == Gdiplus::Ok ? GetLastError() : ERROR_SUCCESS;
+            SelectObject(memory, previous);
+            DeleteObject(surface);
+            DeleteDC(memory);
+            if (!updated)
+            {
+                if (status != Gdiplus::Ok)
+                {
+                    WriteLog(L"Warning", L"绘制阴影失败，保留正常面板，GDI+ 状态码。", status);
+                }
+                else
+                {
+                    WriteLog(L"Warning", L"更新透明阴影失败，保留正常面板。", error);
+                }
+
+                DestroyWindow(shadow_);
+                shadow_ = nullptr;
+            }
+
+            SyncPanelShadow();
+        }
+
+        void SyncPanelShadow()
+        {
+            if (shadow_ == nullptr || dialog_ == nullptr)
+            {
+                return;
+            }
+
+            if (!IsWindowVisible(dialog_) || IsIconic(dialog_))
+            {
+                ShowWindow(shadow_, SW_HIDE);
+                return;
+            }
+
+            RECT bounds{};
+            if (GetWindowRect(dialog_, &bounds))
+            {
+                SetWindowPos(shadow_, nullptr, bounds.left - shadowPadding_, bounds.top - shadowPadding_,
+                    0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
         }
 
         void PaintPanel()
@@ -701,7 +864,7 @@ namespace
             Gdiplus::Bitmap bitmap(client.right, client.bottom, PixelFormat32bppARGB);
             Gdiplus::Graphics graphics(&bitmap);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-            graphics.Clear(Gdiplus::Color(255, 255, 255, 255));
+            graphics.Clear(PanelBackground);
 
             //1. 用分隔线区分计时和设置，只为输入框绘制边框。
             RECT divider{ 12, 74, 172, 74 };
@@ -773,7 +936,7 @@ namespace
             wchar_t label[256]{};
             GetWindowTextW(item.hwndItem, label, static_cast<int>(std::size(label)));
             Gdiplus::Graphics graphics(item.hDC);
-            Gdiplus::SolidBrush background(Gdiplus::Color(255, 255, 255, 255));
+            Gdiplus::SolidBrush background(PanelBackground);
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
             graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
@@ -801,7 +964,7 @@ namespace
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
             const bool primary = item.CtlID == IDC_APPLY_NOW || item.CtlID == IDC_ACTION;
             const bool secondary = item.CtlID == IDOK;
-            const Gdiplus::Color backdrop(255, 255, 255, 255);
+            const Gdiplus::Color backdrop = PanelBackground;
             Gdiplus::Color fill = backdrop;
             Gdiplus::Color border(0, 0, 0, 0);
             COLORREF textColor = RGB(105, 115, 112);
@@ -817,7 +980,7 @@ namespace
             }
             else if (secondary)
             {
-                fill = pressed ? Gdiplus::Color(255, 235, 239, 232) : Gdiplus::Color(255, 241, 243, 239);
+                fill = pressed ? Gdiplus::Color(255, 235, 239, 232) : Gdiplus::Color(255, 251, 252, 250);
                 textColor = RGB(53, 69, 59);
             }
             else if (pressed)
@@ -833,8 +996,8 @@ namespace
             const float width = static_cast<float>(item.rcItem.right - item.rcItem.left);
             const float height = static_cast<float>(item.rcItem.bottom - item.rcItem.top);
 
-            //2. 关闭按钮直接画细线叉，不额外绘制外框。
-            if (item.CtlID == IDCANCEL)
+            //2. 关闭和最小化按钮直接画线条，不额外绘制外框。
+            if (item.CtlID == IDCANCEL || item.CtlID == IDC_MINIMIZE)
             {
                 if (pressed)
                 {
@@ -848,8 +1011,17 @@ namespace
                 Gdiplus::Pen pen(Gdiplus::Color(255, 105, 115, 112), height / 24);
                 pen.SetStartCap(Gdiplus::LineCapRound);
                 pen.SetEndCap(Gdiplus::LineCapRound);
-                graphics.DrawLine(&pen, centerX - radius, centerY - radius, centerX + radius, centerY + radius);
-                graphics.DrawLine(&pen, centerX + radius, centerY - radius, centerX - radius, centerY + radius);
+                if (item.CtlID == IDC_MINIMIZE)
+                {
+                    graphics.DrawLine(&pen, centerX - radius, centerY + radius / 2,
+                        centerX + radius, centerY + radius / 2);
+                }
+                else
+                {
+                    graphics.DrawLine(&pen, centerX - radius, centerY - radius, centerX + radius, centerY + radius);
+                    graphics.DrawLine(&pen, centerX + radius, centerY - radius, centerX - radius, centerY + radius);
+                }
+
                 graphics.Flush(Gdiplus::FlushIntentionSync);
                 if ((item.itemState & ODS_FOCUS) != 0 && (item.itemState & ODS_NOFOCUSRECT) == 0)
                 {
@@ -1035,6 +1207,8 @@ namespace
         std::wstring configPath_;
         Countdown countdown_;
         HWND dialog_ = nullptr;
+        HWND shadow_ = nullptr;
+        int shadowPadding_ = 0;
         bool statusError_ = false;
         HICON icon_ = nullptr;
         std::wstring iconKey_;
@@ -1103,6 +1277,31 @@ namespace
         app.instance = instance;
         app.taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
 
+        //1. 为面板和四周阴影分别注册窗口类。
+        WNDCLASSW panelClass{};
+        panelClass.lpfnWndProc = DefDlgProcW;
+        panelClass.cbWndExtra = DLGWINDOWEXTRA;
+        panelClass.hInstance = instance;
+        panelClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        panelClass.lpszClassName = L"TomatoAlert.Panel";
+        if (RegisterClassW(&panelClass) == 0)
+        {
+            DWORD error = GetLastError();
+            WriteLog(L"Error", L"注册提醒面板窗口类失败。", error);
+            return 1;
+        }
+
+        WNDCLASSW shadowClass{};
+        shadowClass.lpfnWndProc = DefWindowProcW;
+        shadowClass.hInstance = instance;
+        shadowClass.lpszClassName = L"TomatoAlert.Shadow";
+        if (RegisterClassW(&shadowClass) == 0)
+        {
+            DWORD error = GetLastError();
+            WriteLog(L"Warning", L"注册透明阴影窗口类失败，面板仍可正常使用。", error);
+        }
+
+        //2. 托盘消息仍由隐藏窗口接收，面板开关不打断计时。
         WNDCLASSW windowClass{};
         windowClass.lpfnWndProc = WindowProcedure;
         windowClass.hInstance = instance;
