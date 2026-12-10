@@ -156,6 +156,59 @@ namespace
         return true;
     }
 
+    void DrawPixelTime(Gdiplus::Graphics& graphics, const std::wstring& text,
+        const Gdiplus::Rect& bounds, Gdiplus::Color color)
+    {
+        //1. 数字和冒号共用 3 × 5 点阵，按整数倍居中，避免方块边缘模糊。
+        constexpr unsigned char glyphs[][5] =
+        {
+            {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7},
+            {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7},
+            {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7},
+            {7, 5, 7, 1, 7}, {0, 1, 0, 1, 0}
+        };
+        if (text.empty() || text.find_first_not_of(L"0123456789:") != std::wstring::npos)
+        {
+            return;
+        }
+
+        const int columns = static_cast<int>(text.size()) * 4 - 1
+            - static_cast<int>(std::count(text.begin(), text.end(), L':')) * 2;
+        const int pixel = (std::min)(bounds.Width / columns, bounds.Height / 5);
+        if (pixel <= 0)
+        {
+            return;
+        }
+
+        int left = bounds.X + (bounds.Width - columns * pixel) / 2;
+        const int top = bounds.Y + (bounds.Height - 5 * pixel) / 2;
+        Gdiplus::SolidBrush brush(color);
+        const Gdiplus::SmoothingMode previous = graphics.GetSmoothingMode();
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+
+        //2. 每个亮点直接画成实心方块，托盘和面板使用同一套数字。
+        for (wchar_t character : text)
+        {
+            const int index = character == L':' ? 10 : character - L'0';
+            const int width = character == L':' ? 1 : 3;
+            for (int row = 0; row < 5; ++row)
+            {
+                for (int column = 0; column < width; ++column)
+                {
+                    if ((glyphs[index][row] & (1 << (width - column - 1))) != 0)
+                    {
+                        graphics.FillRectangle(&brush, left + column * pixel, top + row * pixel,
+                            pixel, pixel);
+                    }
+                }
+            }
+
+            left += (width + 1) * pixel;
+        }
+
+        graphics.SetSmoothingMode(previous);
+    }
+
     HICON CreateTrayIcon(const std::wstring& label, Gdiplus::Color color, int size)
     {
         HICON icon = nullptr;
@@ -168,72 +221,64 @@ namespace
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
 
-            //2. 到时用眨眼和轻跳提醒，数字和暂停图标保持原来的画法。
-            if (label == L"tomato" || label == L"tomato-blink")
+            //2. 番茄闹钟按 16 × 16 像素绘制，到时交替显示透明帧。
+            if (label == L"tomato-clock")
             {
-                const bool blink = label == L"tomato-blink";
-                const float offset = blink ? 0.0f : 2.0f;
-                Gdiplus::SolidBrush body(color);
-                Gdiplus::SolidBrush leaf(Gdiplus::Color(255, 44, 150, 82));
-                Gdiplus::SolidBrush eye(Gdiplus::Color(255, 68, 36, 29));
-                Gdiplus::SolidBrush shine(Gdiplus::Color(255, 255, 154, 119));
-                graphics.FillEllipse(&body, 3.0f, 8.0f + offset, 26.0f, 21.0f);
-                graphics.FillEllipse(&shine, 6.0f, 12.0f + offset, 5.0f, 2.0f);
-                Gdiplus::PointF leaves[] =
+                constexpr char sprite[][17] =
                 {
-                    {16.0f, 2.0f + offset}, {18.0f, 8.0f + offset}, {25.0f, 6.0f + offset},
-                    {21.0f, 11.0f + offset}, {16.0f, 9.0f + offset}, {11.0f, 12.0f + offset},
-                    {7.0f, 7.0f + offset}, {14.0f, 8.0f + offset}
+                    "0000001100000000", "0000014410000000",
+                    "0111014541011100", "1222101410122210",
+                    "0111011111101110", "0000122222210000",
+                    "0001277722221000", "0012266666622100",
+                    "0127666616662210", "0122666616662310",
+                    "0122666611162310", "0122666666662310",
+                    "0012266666623100", "0001223333331000",
+                    "0000111111110000", "0001100000011000"
                 };
-                graphics.FillPolygon(&leaf, leaves, static_cast<int>(std::size(leaves)));
-
-                if (blink)
+                // 调色板依次为透明、轮廓、番茄红、阴影、绿叶、嫩叶、表盘和高光。
+                const Gdiplus::Color palette[] =
                 {
-                    Gdiplus::Pen eyelid(Gdiplus::Color(255, 68, 36, 29), 2.0f);
-                    eyelid.SetStartCap(Gdiplus::LineCapRound);
-                    eyelid.SetEndCap(Gdiplus::LineCapRound);
-                    graphics.DrawLine(&eyelid, 9.0f, 18.0f + offset, 12.0f, 18.0f + offset);
-                    graphics.DrawLine(&eyelid, 20.0f, 18.0f + offset, 23.0f, 18.0f + offset);
-                }
-                else
+                    Gdiplus::Color(0, 0, 0, 0), Gdiplus::Color(255, 65, 39, 38),
+                    color, Gdiplus::Color(255, 177, 45, 47), Gdiplus::Color(255, 47, 139, 69),
+                    Gdiplus::Color(255, 129, 205, 82), Gdiplus::Color(255, 255, 242, 200),
+                    Gdiplus::Color(255, 255, 150, 118)
+                };
+                graphics.ResetTransform();
+                graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+                for (int row = 0; row < 16; ++row)
                 {
-                    graphics.FillEllipse(&eye, 9.0f, 16.0f + offset, 3.0f, 4.0f);
-                    graphics.FillEllipse(&eye, 20.0f, 16.0f + offset, 3.0f, 4.0f);
+                    for (int column = 0; column < 16; ++column)
+                    {
+                        const int tone = sprite[row][column] - '0';
+                        if (tone != 0)
+                        {
+                            Gdiplus::SolidBrush brush(palette[tone]);
+                            const int left = column * size / 16;
+                            const int top = row * size / 16;
+                            graphics.FillRectangle(&brush, left, top,
+                                (column + 1) * size / 16 - left, (row + 1) * size / 16 - top);
+                        }
+                    }
                 }
-
-                Gdiplus::Pen smile(Gdiplus::Color(255, 255, 246, 227), 2.0f);
-                smile.SetStartCap(Gdiplus::LineCapRound);
-                smile.SetEndCap(Gdiplus::LineCapRound);
-                graphics.DrawArc(&smile, 12.0f, 20.0f + offset, 8.0f, 5.0f, 0.0f, 180.0f);
             }
-            else
+            else if (label != L"blank")
             {
                 Gdiplus::SolidBrush background(color);
                 Gdiplus::SolidBrush foreground(Gdiplus::Color(255, 255, 255, 255));
-                graphics.FillEllipse(&background, 0.5f, 0.5f, 31.0f, 31.0f);
-
                 if (label == L"pause")
                 {
+                    graphics.FillEllipse(&background, 0.5f, 0.5f, 31.0f, 31.0f);
                     graphics.FillRectangle(&foreground, 10, 9, 4, 14);
                     graphics.FillRectangle(&foreground, 18, 9, 4, 14);
                 }
                 else
                 {
-                    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-                    Gdiplus::Font font(L"Segoe UI", label.size() > 2 ? 15.0f : 22.0f,
-                        Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-                    Gdiplus::StringFormat format(Gdiplus::StringFormat::GenericTypographic());
-                    format.SetAlignment(Gdiplus::StringAlignmentCenter);
-                    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-                    Gdiplus::RectF bounds(0, 0, 32, 32);
-                    Gdiplus::Status status = graphics.DrawString(label.c_str(), -1,
-                        &font, bounds, &format, &foreground);
-
-                    if (status != Gdiplus::Ok)
-                    {
-                        WriteLog(L"Error", L"绘制托盘数字失败，GDI+ 状态码。", status);
-                        return nullptr;
-                    }
+                    graphics.ResetTransform();
+                    graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+                    graphics.FillRectangle(&background, 2, 0, size - 4, size);
+                    graphics.FillRectangle(&background, 0, 2, size, size - 4);
+                    DrawPixelTime(graphics, label, Gdiplus::Rect(1, 1, size - 2, size - 2),
+                        Gdiplus::Color(255, 255, 255, 255));
                 }
             }
         }
@@ -253,6 +298,19 @@ namespace
     {
         const float diameter = radius * 2;
         Gdiplus::GraphicsPath path;
+        if (radius <= 0)
+        {
+            Gdiplus::SolidBrush brush(fill);
+            graphics.FillRectangle(&brush, bounds);
+            if (border.GetAlpha() != 0)
+            {
+                Gdiplus::Pen pen(border, 2.0f);
+                graphics.DrawRectangle(&pen, bounds);
+            }
+
+            return;
+        }
+
         path.AddArc(bounds.X, bounds.Y, diameter, diameter, 180, 90);
         path.AddArc(bounds.GetRight() - diameter, bounds.Y, diameter, diameter, 270, 90);
         path.AddArc(bounds.GetRight() - diameter, bounds.GetBottom() - diameter, diameter, diameter, 0, 90);
@@ -293,11 +351,44 @@ namespace
             {
                 DestroyIcon(icon_);
             }
+
+            if (pixelInputFont_ != nullptr)
+            {
+                DeleteObject(pixelInputFont_);
+            }
+
+            if (pixelFontResource_ != nullptr)
+            {
+                RemoveFontMemResourceEx(pixelFontResource_);
+            }
         }
 
         bool Initialize()
         {
-            //1. 图标注册失败时保留定时重试，兼容桌面尚未准备好的情况。
+            //1. 字体只在本进程加载，失败时保留系统字体和正常计时。
+            HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_PIXEL_FONT), RT_RCDATA);
+            HGLOBAL loaded = resource != nullptr ? LoadResource(instance, resource) : nullptr;
+            void* fontData = loaded != nullptr ? LockResource(loaded) : nullptr;
+            const DWORD fontSize = resource != nullptr ? SizeofResource(instance, resource) : 0;
+            Gdiplus::Status fontStatus = Gdiplus::InvalidParameter;
+            if (fontData != nullptr && fontSize != 0)
+            {
+                fontStatus = pixelFonts_.AddMemoryFont(fontData, fontSize);
+                DWORD count = 0;
+                pixelFontResource_ = AddFontMemResourceEx(fontData, fontSize, nullptr, &count);
+            }
+
+            if (fontStatus == Gdiplus::Ok)
+            {
+                pixelFontReady_ = true;
+                WriteLog(L"Info", L"已加载内置中文像素字体。");
+            }
+            else
+            {
+                WriteLog(L"Warning", L"加载中文像素字体失败，保留系统字体，GDI+ 状态码。", fontStatus);
+            }
+
+            //2. 图标注册失败时保留定时重试，兼容桌面尚未准备好的情况。
             RefreshTray(GetTickCount64());
 
             if (SetTimer(window, TimerId, 500, nullptr) == 0)
@@ -320,7 +411,7 @@ namespace
 
             if (previous != countdown_.State())
             {
-                WriteLog(L"Info", L"本轮到时，使用托盘小番茄动画提醒。");
+                WriteLog(L"Info", L"本轮到时，托盘像素番茄闹钟每半秒亮灭一次。");
             }
 
             RefreshTray(now);
@@ -470,6 +561,18 @@ namespace
 
                 //1. 数字按实际字体高度居中，输入区域与外框分别留出边距。
                 HWND input = GetDlgItem(dialog, IDC_MINUTES);
+                if (app->pixelFontResource_ != nullptr)
+                {
+                    app->pixelInputFont_ = CreateFontW(-static_cast<int>(app->PanelTextSize()),
+                        0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, NONANTIALIASED_QUALITY,
+                        DEFAULT_PITCH, L"Fusion Pixel 12px Prop zh-Hans");
+                    if (app->pixelInputFont_ != nullptr)
+                    {
+                        SendMessageW(input, WM_SETFONT, reinterpret_cast<WPARAM>(app->pixelInputFont_), TRUE);
+                    }
+                }
+
                 HDC device = GetDC(input);
                 HFONT inputFont = reinterpret_cast<HFONT>(SendMessageW(input, WM_GETFONT, 0, 0));
                 HGDIOBJ previousFont = SelectObject(device, inputFont);
@@ -497,10 +600,8 @@ namespace
                 RECT bounds{};
                 RECT workArea{};
                 GetWindowRect(dialog, &bounds);
-                RECT corner{ 0, 0, 12, 12 };
-                MapDialogRect(dialog, &corner);
-                HRGN region = CreateRoundRectRgn(0, 0, bounds.right - bounds.left + 1,
-                    bounds.bottom - bounds.top + 1, corner.right, corner.bottom);
+                HRGN region = CreateRectRgn(0, 0, bounds.right - bounds.left + 1,
+                    bounds.bottom - bounds.top + 1);
                 if (region != nullptr && SetWindowRgn(dialog, region, FALSE) == 0)
                 {
                     DeleteObject(region);
@@ -672,13 +773,13 @@ namespace
                     if (command == IDC_APPLY_NOW)
                     {
                         app->countdown_.ApplyIntervalMinutes(minutes, now);
-                        status = L"已保存：从现在起重新计时 " + std::to_wstring(minutes) + L" 分钟。";
+                        status = L"已保存：重新计时 " + std::to_wstring(minutes) + L" 分钟。";
                         WriteLog(L"Info", L"已保存间隔，立即重新计时，分钟=" + std::to_wstring(minutes));
                     }
                     else
                     {
                         app->countdown_.SetIntervalMinutes(minutes);
-                        status = L"已保存：下一轮使用 " + std::to_wstring(minutes) + L" 分钟，当前状态不变。";
+                        status = L"已保存：下轮使用 " + std::to_wstring(minutes) + L" 分钟。";
                         WriteLog(L"Info", L"已保存间隔，下轮生效，分钟=" + std::to_wstring(minutes));
                     }
 
@@ -866,6 +967,9 @@ namespace
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             graphics.Clear(PanelBackground);
 
+            Gdiplus::Pen frame(Gdiplus::Color(255, 65, 73, 57), 2.0f);
+            graphics.DrawRectangle(&frame, 1, 1, client.right - 3, client.bottom - 3);
+
             //1. 用分隔线区分计时和设置，只为输入框绘制边框。
             RECT divider{ 12, 74, 172, 74 };
             RECT input{ 80, 81, 110, 96 };
@@ -875,7 +979,7 @@ namespace
             graphics.DrawLine(&line, divider.left, divider.top, divider.right, divider.bottom);
             DrawRoundedRectangle(graphics, Gdiplus::RectF(static_cast<float>(input.left),
                 static_cast<float>(input.top), static_cast<float>(input.right - input.left),
-                static_cast<float>(input.bottom - input.top)), (input.bottom - input.top) / 6.0f,
+                static_cast<float>(input.bottom - input.top)), 0,
                 Gdiplus::Color(255, 255, 255, 255), Gdiplus::Color(255, 207, 216, 208));
 
             Gdiplus::Graphics target(device);
@@ -894,7 +998,7 @@ namespace
                 size = static_cast<float>(font.lfHeight < 0 ? -font.lfHeight : font.lfHeight);
             }
 
-            return size;
+            return pixelFontReady_ ? (std::max)(12.0f, static_cast<int>(size / 12.0f + 0.5f) * 12.0f) : size;
         }
 
         void DrawPanelText(const DRAWITEMSTRUCT& item)
@@ -905,7 +1009,7 @@ namespace
             float size = PanelTextSize();
             if (timer)
             {
-                size *= countdown_.State() == ReminderState::Resting ? 1.8f : 3.4f;
+                size *= 1.8f;
             }
             else if (heading)
             {
@@ -915,6 +1019,11 @@ namespace
             if (item.CtlID == IDC_FOOTER)
             {
                 size *= 0.85f;
+            }
+
+            if (pixelFontReady_)
+            {
+                size = (std::max)(12.0f, static_cast<int>(size / 12.0f) * 12.0f);
             }
 
             Gdiplus::Color color(255, 105, 115, 112);
@@ -939,10 +1048,16 @@ namespace
             Gdiplus::SolidBrush background(PanelBackground);
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
-            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-            Gdiplus::Font font(timer && countdown_.State() != ReminderState::Resting
-                ? L"Segoe UI" : L"Microsoft YaHei UI", size,
-                heading ? Gdiplus::FontStyleBold : Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            if (timer && countdown_.State() != ReminderState::Resting)
+            {
+                DrawPixelTime(graphics, label, Gdiplus::Rect(item.rcItem.left, item.rcItem.top,
+                    item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top), color);
+                return;
+            }
+
+            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintSingleBitPerPixelGridFit);
+            Gdiplus::Font font(pixelFontReady_ ? L"Fusion Pixel 12px Prop zh-Hans" : L"Microsoft YaHei UI", size,
+                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel, pixelFontReady_ ? &pixelFonts_ : nullptr);
             Gdiplus::SolidBrush brush(color);
             Gdiplus::StringFormat format;
             format.SetLineAlignment(item.CtlID == IDC_SAVE_STATUS
@@ -989,7 +1104,7 @@ namespace
             }
 
             Gdiplus::Graphics graphics(item.hDC);
-            graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
             Gdiplus::SolidBrush background(backdrop);
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
@@ -1002,15 +1117,15 @@ namespace
                 if (pressed)
                 {
                     DrawRoundedRectangle(graphics, Gdiplus::RectF(item.rcItem.left + 1.0f,
-                        item.rcItem.top + 1.0f, width - 2, height - 2), height / 5, fill, border);
+                        item.rcItem.top + 1.0f, width - 2, height - 2), 0, fill, border);
                 }
 
                 const float centerX = item.rcItem.left + width / 2;
                 const float centerY = item.rcItem.top + height / 2;
                 const float radius = height * 0.18f;
                 Gdiplus::Pen pen(Gdiplus::Color(255, 105, 115, 112), height / 24);
-                pen.SetStartCap(Gdiplus::LineCapRound);
-                pen.SetEndCap(Gdiplus::LineCapRound);
+                pen.SetStartCap(Gdiplus::LineCapSquare);
+                pen.SetEndCap(Gdiplus::LineCapSquare);
                 if (item.CtlID == IDC_MINIMIZE)
                 {
                     graphics.DrawLine(&pen, centerX - radius, centerY + radius / 2,
@@ -1034,21 +1149,22 @@ namespace
             }
 
             DrawRoundedRectangle(graphics, Gdiplus::RectF(item.rcItem.left + 1.0f, item.rcItem.top + 1.0f,
-                width - 2, height - 2), height / 5, fill, border);
+                width - 2, height - 2), 0, fill, border);
 
             graphics.Flush(Gdiplus::FlushIntentionSync);
 
             //3. 按钮和正文使用同一种字体，同时保留键盘焦点和可访问名称。
             wchar_t label[128]{};
             GetWindowTextW(item.hwndItem, label, static_cast<int>(std::size(label)));
-            Gdiplus::Font font(L"Microsoft YaHei UI", PanelTextSize(), Gdiplus::FontStyleRegular,
-                Gdiplus::UnitPixel);
+            Gdiplus::Font font(pixelFontReady_ ? L"Fusion Pixel 12px Prop zh-Hans" : L"Microsoft YaHei UI",
+                PanelTextSize(), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel,
+                pixelFontReady_ ? &pixelFonts_ : nullptr);
             Gdiplus::SolidBrush foreground(Gdiplus::Color(255, GetRValue(textColor),
                 GetGValue(textColor), GetBValue(textColor)));
             Gdiplus::StringFormat format;
             format.SetAlignment(Gdiplus::StringAlignmentCenter);
             format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintSingleBitPerPixelGridFit);
             graphics.DrawString(label, -1, &font, Gdiplus::RectF(static_cast<float>(item.rcItem.left),
                 static_cast<float>(item.rcItem.top), width, height), &format, &foreground);
             graphics.Flush(Gdiplus::FlushIntentionSync);
@@ -1122,9 +1238,9 @@ namespace
 
             if (countdown_.State() == ReminderState::Alerting)
             {
-                label = (now / 500) % 4 == 0 ? L"tomato-blink" : L"tomato";
-                tooltip = L"小番茄提醒你：该休息啦！单击打开面板";
-                color = Gdiplus::Color(255, 232, 74, 55);
+                label = (now / 500) % 2 == 0 ? L"tomato-clock" : L"blank";
+                tooltip = L"番茄闹钟提醒你：该休息啦！单击打开面板";
+                color = Gdiplus::Color(255, 236, 67, 64);
             }
             else if (countdown_.State() == ReminderState::Resting)
             {
@@ -1133,7 +1249,7 @@ namespace
                 color = Gdiplus::Color(255, 78, 88, 105);
             }
 
-            const int size = (std::max)(32, GetSystemMetrics(SM_CXSMICON));
+            const int size = (std::max)(16, GetSystemMetrics(SM_CXSMICON));
             const std::wstring key = label + L":" + std::to_wstring(color.GetValue()) + L":" + std::to_wstring(size);
             const bool changed = key != iconKey_ || icon_ == nullptr;
             if (registered_ && !changed && tooltip == tooltip_)
@@ -1206,6 +1322,10 @@ namespace
 
         std::wstring configPath_;
         Countdown countdown_;
+        Gdiplus::PrivateFontCollection pixelFonts_;
+        HANDLE pixelFontResource_ = nullptr;
+        HFONT pixelInputFont_ = nullptr;
+        bool pixelFontReady_ = false;
         HWND dialog_ = nullptr;
         HWND shadow_ = nullptr;
         int shadowPadding_ = 0;
