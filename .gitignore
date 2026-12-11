@@ -7,4 +7,6 @@
 *.log
 settings.ini
 settings.ini.*
+history.tsv
+history.tsv.*
 _current_exe_icon.png

@@ -28,6 +28,11 @@ public:
         return intervalMinutes_;
     }
 
+    std::uint64_t Deadline() const
+    {
+        return deadline_;
+    }
+
     void SetIntervalMinutes(unsigned int minutes)
     {
         if (minutes < 1 || minutes > 999)

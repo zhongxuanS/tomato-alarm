@@ -68,7 +68,7 @@ try
         throw '编译窗口资源失败。'
     }
 
-    & cl.exe @options "/Fo$object" "/Fe$executable" $source $resource /link /SUBSYSTEM:WINDOWS /MANIFEST:NO user32.lib shell32.lib gdiplus.lib gdi32.lib comctl32.lib
+    & cl.exe @options "/Fo$object" "/Fe$executable" $source $resource /link /SUBSYSTEM:WINDOWS /MANIFEST:NO user32.lib shell32.lib gdiplus.lib gdi32.lib comctl32.lib comdlg32.lib
     if ($LASTEXITCODE -ne 0)
     {
         throw 'C++ 程序编译失败。'
@@ -76,22 +76,25 @@ try
 
     Write-Host "已生成：$executable"
 
-    #3. 只有明确指定 -Test 时才编译并运行计时自检。
+    #3. 只有明确指定 -Test 时才编译并运行计时和统计自检。
     if ($Test)
     {
-        $testExecutable = Join-Path $buildPath 'Countdown.Tests.exe'
-        $testSource = Join-Path $PSScriptRoot 'Countdown.Tests.cpp'
-        $testObject = Join-Path $buildPath 'Countdown.Tests.obj'
-        & cl.exe @options "/Fo$testObject" "/Fe$testExecutable" $testSource
-        if ($LASTEXITCODE -ne 0)
+        foreach ($testName in @('Countdown', 'Statistics', 'Calendar'))
         {
-            throw '计时自检编译失败。'
-        }
+            $testExecutable = Join-Path $buildPath "$testName.Tests.exe"
+            $testSource = Join-Path $PSScriptRoot "$testName.Tests.cpp"
+            $testObject = Join-Path $buildPath "$testName.Tests.obj"
+            & cl.exe @options "/Fo$testObject" "/Fe$testExecutable" $testSource
+            if ($LASTEXITCODE -ne 0)
+            {
+                throw "$testName 自检编译失败。"
+            }
 
-        & $testExecutable
-        if ($LASTEXITCODE -ne 0)
-        {
-            throw '计时自检未通过。'
+            & $testExecutable
+            if ($LASTEXITCODE -ne 0)
+            {
+                throw "$testName 自检未通过。"
+            }
         }
     }
 }
