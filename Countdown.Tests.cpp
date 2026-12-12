@@ -18,7 +18,7 @@ int main()
     assert(countdown.RestSeconds(45 * minute - 1) == 0);
     assert(countdown.RestSeconds(45 * minute) == 0);
     assert(countdown.RestSeconds(45 * minute + 999) == 0);
-    assert(countdown.RestSeconds(45 * minute + 1000) == 1);
+    assert(countdown.RestSeconds(45 * minute + 1000) == 0);
 
     countdown.Click(10 * minute);
     assert(countdown.RemainingSeconds(10 * minute) == 2100);
@@ -31,34 +31,38 @@ int main()
     assert(countdown.RemainingSeconds(45 * minute) == 0);
     countdown.Advance(120 * minute);
     assert(countdown.State() == ReminderState::Alerting);
-    assert(countdown.RestSeconds(120 * minute) == 75 * 60);
+    assert(countdown.RestSeconds(120 * minute) == 0);
 
-    //3. 休息中修改下轮间隔继续累计，一次点击就开始新番茄并清零休息计时。
+    //3. 从点击时开始休息，重复点击和修改下轮间隔都保留休息起点。
+    countdown.Click(120 * minute);
+    assert(countdown.State() == ReminderState::Resting);
+    assert(countdown.RestSeconds(120 * minute) == 0);
     countdown.SetIntervalMinutes(10);
-    assert(countdown.RestSeconds(121 * minute) == 76 * 60);
+    countdown.Click(121 * minute);
+    assert(countdown.RestSeconds(121 * minute) == 60);
     countdown.Advance(480 * minute);
-    assert(countdown.State() == ReminderState::Alerting);
-    assert(countdown.RestSeconds(480 * minute) == 435 * 60);
-    countdown.Click(480 * minute);
+    assert(countdown.RestSeconds(480 * minute) == 360 * 60);
+
+    countdown.ApplyIntervalMinutes(10, 480 * minute);
     assert(countdown.State() == ReminderState::Running);
     assert(countdown.RemainingSeconds(480 * minute) == 600);
     assert(countdown.RestSeconds(480 * minute) == 0);
     assert(countdown.RestSeconds(481 * minute) == 0);
 
-    //4. 恰好到期时点击也直接重新计时，下一次到期才重新累计休息。
+    //4. 图标开始提醒前点击只打开面板，提醒后直接开始下一轮也没有休息记录。
     countdown.Click(490 * minute);
     assert(countdown.State() == ReminderState::Running);
-    assert(countdown.RemainingSeconds(490 * minute) == 600);
-    assert(countdown.RestSeconds(491 * minute) == 0);
-    countdown.Advance(500 * minute);
+    countdown.Advance(490 * minute);
     assert(countdown.State() == ReminderState::Alerting);
-    assert(countdown.RestSeconds(501 * minute) == 60);
+    assert(countdown.RestSeconds(491 * minute) == 0);
+    countdown.ApplyIntervalMinutes(10, 491 * minute);
+    assert(countdown.RemainingSeconds(491 * minute) == 600);
 
     //5. 长时间未刷新后仍能提醒，非法间隔不能覆盖原值。
     Countdown resumed(1, 1000);
     resumed.Advance(1000 + 300 * minute);
     assert(resumed.State() == ReminderState::Alerting);
-    assert(resumed.RestSeconds(1000 + 300 * minute) == 299 * 60);
+    assert(resumed.RestSeconds(1000 + 300 * minute) == 0);
 
     for (unsigned int invalid : { 0U, 1000U })
     {
@@ -117,6 +121,24 @@ int main()
         assert(unchanged.RemainingSeconds(minute) == 240);
     }
 
-    std::cout << "PASS: countdown, rest duration, one-click restart, deferred/immediate intervals, deadline clicks, invalid input.\n";
+    //8. 多次暂停保留毫秒精度，离开期间既不到期，也不累计休息。
+    Countdown paused(1, 0);
+    paused.TogglePause(minute - 250);
+    paused.SetIntervalMinutes(5);
+    paused.Advance(3 * minute);
+    assert(paused.State() == ReminderState::Paused);
+    assert(paused.RemainingSeconds(3 * minute) == 1);
+    assert(paused.RestSeconds(3 * minute) == 0);
+
+    paused.TogglePause(3 * minute);
+    paused.TogglePause(3 * minute + 100);
+    paused.TogglePause(4 * minute);
+    assert(paused.Deadline() == 4 * minute + 150);
+    assert(paused.RemainingSeconds(paused.Deadline() - 1) == 1);
+    paused.TogglePause(paused.Deadline());
+    assert(paused.State() == ReminderState::Alerting);
+    assert(paused.RestSeconds(paused.Deadline() + 1000) == 0);
+
+    std::cout << "PASS: countdown, rest duration, click to start rest, deferred/immediate intervals, deadline clicks, invalid input.\n";
     return 0;
 }

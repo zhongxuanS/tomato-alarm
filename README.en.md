@@ -10,6 +10,7 @@ The interface is in Chinese. The labels below match the buttons in the app.
 
 | To | What to do |
 | --- | --- |
+| Step away mid-session | Click **暂停** beside the countdown or choose **暂停计时** from the tray menu. Click **继续** in the panel or **继续计时** in the menu to resume with the time you had left. Paused time does not count as break time. |
 | Change the next session length | Enter a whole number from 1 to 999 in the interval field (提醒间隔), then click **保存，下轮生效**. The current timer keeps running. |
 | Start a fresh session now | Click **开始计时** in the panel to save the entered duration and restart the countdown. You can also right-click the tray icon and select **开始计时** to start with the saved duration. |
 | Hide or quit | Click **－** on the main panel to hide it and keep the timer running. Click the tray icon to reopen the panel. Click **×** on the main panel to quit. |

@@ -26,52 +26,52 @@ int main()
 
     //1. 完整到期只记一次，重复刷新不重复累计，半秒休息也不丢失。
     Statistics stats(minute);
-    assert(!stats.Advance(minute - 1, noon - 1));
+    assert(!stats.Advance(minute - 1, noon - 1, 0));
     assert(stats.Total().pomodoros == 0);
-    assert(stats.Advance(minute, noon));
-    assert(!stats.Advance(minute, noon));
+    assert(stats.Advance(minute, noon, 0));
+    assert(!stats.Advance(minute, noon, 0));
     assert(stats.Total().pomodoros == 1);
-    assert(!stats.Advance(minute + 500, noon + 500));
-    assert(!stats.Advance(minute + 1000, noon + 1000));
+    assert(!stats.Advance(minute + 500, noon + 500, 500));
+    assert(!stats.Advance(minute + 1000, noon + 1000, 1000));
     assert(stats.Day(20261211).restMilliseconds == 1000);
     assert(stats.Dirty());
     stats.MarkSaved();
-    stats.Advance(minute + 1000, noon + 1000);
+    stats.Advance(minute + 1000, noon + 1000, 1000);
     assert(!stats.Dirty());
 
     //2. 中途重新计时不算完成，结算休息后开始下一轮保留累计数据。
     Statistics restarted(5 * minute);
-    restarted.Advance(minute, noon);
+    restarted.Advance(minute, noon, 0);
     restarted.BeginRound(6 * minute);
-    restarted.Advance(5 * minute, noon + 4 * minute);
+    restarted.Advance(5 * minute, noon + 4 * minute, 0);
     assert(restarted.Total().pomodoros == 0);
-    restarted.Advance(6 * minute, noon + 5 * minute);
-    restarted.Advance(7 * minute, noon + 6 * minute);
+    restarted.Advance(6 * minute, noon + 5 * minute, 0);
+    restarted.Advance(7 * minute, noon + 6 * minute, minute);
     restarted.BeginRound(8 * minute);
-    restarted.Advance(8 * minute, noon + 7 * minute);
+    restarted.Advance(8 * minute, noon + 7 * minute, 0);
     assert(restarted.Total().pomodoros == 2);
     assert(restarted.Total().restMilliseconds == minute);
 
     //3. 跨午夜休息各计五分钟，延迟刷新仍记在实际完成日期。
     const auto midnight = LocalMilliseconds(2026, 12, 12, 0, 0);
     Statistics overnight(minute);
-    overnight.Advance(11 * minute, midnight + 5 * minute);
+    overnight.Advance(11 * minute, midnight + 5 * minute, 10 * minute);
     assert(overnight.Day(20261211).pomodoros == 1);
     assert(overnight.Day(20261211).restMilliseconds == 5 * minute);
     assert(overnight.Day(20261212).pomodoros == 0);
     assert(overnight.Day(20261212).restMilliseconds == 5 * minute);
-    overnight.Advance(12 * minute, midnight + 6 * minute);
+    overnight.Advance(12 * minute, midnight + 6 * minute, 11 * minute);
     assert(overnight.Day(20261212).restMilliseconds == 6 * minute);
 
     Statistics finishedTomorrow(25 * minute);
-    finishedTomorrow.Advance(25 * minute, midnight + 15 * minute);
+    finishedTomorrow.Advance(25 * minute, midnight + 15 * minute, 0);
     assert(finishedTomorrow.Day(20261211).pomodoros == 0);
     assert(finishedTomorrow.Day(20261212).pomodoros == 1);
 
     //4. 一次刷新跨过年末和多天时，休息仍按各天实际长度拆分。
     const auto yearStart = LocalMilliseconds(2027, 1, 1, 0, 0);
     Statistics yearBoundary(minute);
-    yearBoundary.Advance(minute + 2000, yearStart + 1000);
+    yearBoundary.Advance(minute + 2000, yearStart + 1000, 2000);
     assert(yearBoundary.Day(20261231).pomodoros == 1);
     assert(yearBoundary.Day(20261231).restMilliseconds == 1000);
     assert(yearBoundary.Day(20270101).restMilliseconds == 1000);
@@ -79,7 +79,7 @@ int main()
     const auto multiStart = LocalMilliseconds(2026, 12, 10, 23, 55);
     const auto multiEnd = LocalMilliseconds(2026, 12, 12, 0, 5);
     Statistics multipleDays(minute);
-    multipleDays.Advance(minute + static_cast<std::uint64_t>(multiEnd - multiStart), multiEnd);
+    multipleDays.Advance(minute + static_cast<std::uint64_t>(multiEnd - multiStart), multiEnd, static_cast<std::uint64_t>(multiEnd - multiStart));
     assert(multipleDays.Day(20261210).restMilliseconds == 5 * minute);
     assert(multipleDays.Day(20261211).restMilliseconds == 24 * 60 * minute);
     assert(multipleDays.Day(20261212).restMilliseconds == 5 * minute);
@@ -90,7 +90,7 @@ int main()
     assert(reopened.Load(saved));
     assert(reopened.Serialize() == saved);
     assert(!reopened.Dirty());
-    reopened.Advance(99 * minute, midnight + 2 * 24 * 60 * minute);
+    reopened.Advance(99 * minute, midnight + 2 * 24 * 60 * minute, 0);
     assert(reopened.Serialize() == saved);
     assert(reopened.Day(20261213).restMilliseconds == 0);
 
@@ -120,27 +120,29 @@ int main()
     Countdown countdown(5, 0);
     Statistics integrated(countdown.Deadline());
     countdown.SetIntervalMinutes(1);
-    integrated.Advance(minute, noon);
+    integrated.Advance(minute, noon, countdown.RestMilliseconds(minute));
     assert(integrated.Total().pomodoros == 0);
-    integrated.Advance(6 * minute, noon + 5 * minute);
+    countdown.Advance(5 * minute);
+    countdown.Click(5 * minute + 15000);
+    integrated.Advance(6 * minute, noon + 5 * minute, countdown.RestMilliseconds(6 * minute));
     countdown.ApplyIntervalMinutes(1, 6 * minute);
     integrated.BeginRound(countdown.Deadline());
     assert(integrated.Total().pomodoros == 1);
-    assert(integrated.Total().restMilliseconds == minute);
-    integrated.Advance(7 * minute, noon + 6 * minute);
+    assert(integrated.Total().restMilliseconds == 45000);
+    integrated.Advance(7 * minute, noon + 6 * minute, countdown.RestMilliseconds(7 * minute));
     assert(integrated.Total().pomodoros == 2);
 
     //8. 恢复只替换历史，不重开当前番茄，不重复计算已经结算的休息。
     Statistics restored(minute);
-    restored.Advance(minute, noon);
-    restored.Advance(2 * minute, noon + minute);
+    restored.Advance(minute, noon, 0);
+    restored.Advance(2 * minute, noon + minute, minute);
     restored.RestoreHistory(leapYear);
     assert(restored.Dirty());
     assert(restored.Total().pomodoros == 3);
     assert(restored.Day(20261211).pomodoros == 0);
-    assert(!restored.Advance(2 * minute, noon + minute));
+    assert(!restored.Advance(2 * minute, noon + minute, minute));
     assert(restored.Total().restMilliseconds == 1001);
-    restored.Advance(2 * minute + 1000, noon + minute + 1000);
+    restored.Advance(2 * minute + 1000, noon + minute + 1000, minute + 1000);
     assert(restored.Total().pomodoros == 3);
     assert(restored.Total().restMilliseconds == 2001);
     restored.RestoreHistory(leapYear);
@@ -148,10 +150,10 @@ int main()
     assert(restored.Total().restMilliseconds == 1001);
 
     Statistics runningRestore(5 * minute);
-    runningRestore.Advance(minute, noon);
+    runningRestore.Advance(minute, noon, 0);
     runningRestore.RestoreHistory(leapYear);
-    assert(!runningRestore.Advance(5 * minute - 1, noon + 4 * minute - 1));
-    assert(runningRestore.Advance(5 * minute, noon + 4 * minute));
+    assert(!runningRestore.Advance(5 * minute - 1, noon + 4 * minute - 1, 0));
+    assert(runningRestore.Advance(5 * minute, noon + 4 * minute, 0));
     assert(runningRestore.Total().pomodoros == 4);
 
     std::cout << "PASS: completion, restart, rest, midnight, year boundary, persistence, invalid history, restore without timer reset.\n";

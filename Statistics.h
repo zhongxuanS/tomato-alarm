@@ -27,11 +27,11 @@ public:
     void BeginRound(std::uint64_t deadline)
     {
         deadline_ = deadline;
-        restThrough_ = deadline;
+        recordedRest_ = 0;
         completed_ = false;
     }
 
-    bool Advance(std::uint64_t now, std::int64_t wallMilliseconds)
+    bool Advance(std::uint64_t now, std::int64_t wallMilliseconds, std::uint64_t roundRestMilliseconds)
     {
         bool completedNow = false;
         if (now < deadline_)
@@ -50,10 +50,11 @@ public:
         }
 
         //2. 只累计上次结算后的休息，跨午夜的部分分别记入对应日期。
-        if (now > restThrough_)
+        if (roundRestMilliseconds > recordedRest_)
         {
-            AddRest(wallMilliseconds - static_cast<std::int64_t>(now - restThrough_), wallMilliseconds);
-            restThrough_ = now;
+            const auto elapsed = static_cast<std::int64_t>(roundRestMilliseconds - recordedRest_);
+            AddRest(wallMilliseconds - elapsed, wallMilliseconds);
+            recordedRest_ = roundRestMilliseconds;
             dirty_ = true;
         }
 
@@ -224,7 +225,7 @@ private:
 
     std::map<int, DayStatistics> days_;
     std::uint64_t deadline_ = 0;
-    std::uint64_t restThrough_ = 0;
+    std::uint64_t recordedRest_ = 0;
     bool completed_ = false;
     bool dirty_ = false;
 };

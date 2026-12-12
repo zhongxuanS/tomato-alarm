@@ -6,7 +6,9 @@
 enum class ReminderState
 {
     Running,
-    Alerting
+    Paused,
+    Alerting,
+    Resting
 };
 
 class Countdown
@@ -53,7 +55,12 @@ public:
     {
         unsigned int seconds = 0;
 
-        if (state_ == ReminderState::Running && now < deadline_)
+        if (state_ == ReminderState::Paused)
+        {
+            now = pausedAt_;
+        }
+
+        if (now < deadline_ && (state_ == ReminderState::Running || state_ == ReminderState::Paused))
         {
             seconds = static_cast<unsigned int>((deadline_ - now + 999) / 1000);
         }
@@ -61,17 +68,20 @@ public:
         return seconds;
     }
 
-    std::uint64_t RestSeconds(std::uint64_t now) const
+    std::uint64_t RestMilliseconds(std::uint64_t now) const
     {
-        std::uint64_t seconds = 0;
-
-        //1. 从本轮到期开始累计休息，重新计时后使用新的截止时间。
-        if (now >= deadline_)
+        std::uint64_t elapsed = 0;
+        if (state_ == ReminderState::Resting && now >= restStartedAt_)
         {
-            seconds = (now - deadline_) / 1000;
+            elapsed = now - restStartedAt_;
         }
 
-        return seconds;
+        return elapsed;
+    }
+
+    std::uint64_t RestSeconds(std::uint64_t now) const
+    {
+        return RestMilliseconds(now) / 1000;
     }
 
     void Advance(std::uint64_t now)
@@ -82,15 +92,30 @@ public:
         }
     }
 
-    void Click(std::uint64_t now)
+    void TogglePause(std::uint64_t now)
     {
-        //1. 先判断是否到时，避免点击恰好发生在刷新之前。
+        //1. 到期的番茄进入提醒状态，等待点击托盘图标。
         Advance(now);
 
-        //2. 到期后一次点击就重新计时，同时清零并停止休息计时。
+        //2. 暂停时记住时刻，继续时将截止时间推迟相同的时长。
+        if (state_ == ReminderState::Running)
+        {
+            pausedAt_ = now;
+            state_ = ReminderState::Paused;
+        }
+        else if (state_ == ReminderState::Paused)
+        {
+            deadline_ += now - pausedAt_;
+            state_ = ReminderState::Running;
+        }
+    }
+
+    void Click(std::uint64_t now)
+    {
         if (state_ == ReminderState::Alerting)
         {
-            Start(now);
+            restStartedAt_ = now;
+            state_ = ReminderState::Resting;
         }
     }
 
@@ -104,4 +129,6 @@ private:
     ReminderState state_ = ReminderState::Running;
     unsigned int intervalMinutes_ = 45;
     std::uint64_t deadline_ = 0;
+    std::uint64_t pausedAt_ = 0;
+    std::uint64_t restStartedAt_ = 0;
 };
