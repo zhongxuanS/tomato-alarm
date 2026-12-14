@@ -1488,6 +1488,12 @@ namespace
             const int id = GetDlgCtrlID(button);
             const bool calendarDay = GetParent(button) == app->historyDialog_
                 && id >= IDC_DAY_FIRST && id < IDC_DAY_FIRST + 42;
+            // 自绘按钮不会自动成为默认按钮。焦点移到退出时，让回车执行当前选择。
+            if (message == WM_GETDLGCODE && id == IDC_EXIT_CONFIRM && GetFocus() == button)
+            {
+                return DefSubclassProc(button, message, wParam, lParam) | DLGC_DEFPUSHBUTTON;
+            }
+
             if (calendarDay && message == WM_GETDLGCODE)
             {
                 return DefSubclassProc(button, message, wParam, lParam) | DLGC_WANTARROWS;
@@ -1542,6 +1548,76 @@ namespace
             }
 
             return DefSubclassProc(button, message, wParam, lParam);
+        }
+
+        static INT_PTR CALLBACK ConfirmExitProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam)
+        {
+            auto* app = reinterpret_cast<TrayApplication*>(GetWindowLongPtrW(dialog, DWLP_USER));
+            if (message == WM_INITDIALOG)
+            {
+                //1. 提示框居中显示在主面板上，默认选中取消，避免误按回车退出。
+                app = reinterpret_cast<TrayApplication*>(lParam);
+                SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+                SetWindowTextW(dialog, L"退出确认");
+                for (int id : { IDCANCEL, IDC_EXIT_CANCEL, IDC_EXIT_CONFIRM })
+                {
+                    if (!SetWindowSubclass(GetDlgItem(dialog, id), ButtonProcedure, 1, reinterpret_cast<DWORD_PTR>(app)))
+                    {
+                        WriteLog(L"Warning", L"退出提示按钮自绘设置失败，控件=" + std::to_wstring(id));
+                    }
+                }
+
+                RECT owner{};
+                RECT bounds{};
+                GetWindowRect(app->dialog_, &owner);
+                GetWindowRect(dialog, &bounds);
+                SetWindowPos(dialog, nullptr, owner.left + (owner.right - owner.left - bounds.right + bounds.left) / 2,
+                    owner.top + (owner.bottom - owner.top - bounds.bottom + bounds.top) / 2,
+                    0, 0, SWP_NOSIZE | SWP_NOZORDER);
+
+                SendMessageW(dialog, DM_SETDEFID, IDC_EXIT_CANCEL, 0);
+                SetFocus(GetDlgItem(dialog, IDC_EXIT_CANCEL));
+                return FALSE;
+            }
+
+            if (app == nullptr)
+            {
+                return FALSE;
+            }
+
+            if (message == WM_ERASEBKGND)
+            {
+                return TRUE;
+            }
+
+            if (message == WM_PAINT)
+            {
+                app->PaintPanel(dialog);
+                return TRUE;
+            }
+
+            if (message == WM_DRAWITEM)
+            {
+                app->DrawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
+                SetWindowLongPtrW(dialog, DWLP_MSGRESULT, TRUE);
+                return TRUE;
+            }
+
+            //2. 只有明确选择“暂停并退出”才结束计时，关闭提示和按 Esc 都取消退出。
+            if (message == WM_CLOSE || (message == WM_COMMAND
+                && (LOWORD(wParam) == IDCANCEL || LOWORD(wParam) == IDC_EXIT_CANCEL)))
+            {
+                EndDialog(dialog, IDCANCEL);
+                return TRUE;
+            }
+
+            if (message == WM_COMMAND && LOWORD(wParam) == IDC_EXIT_CONFIRM)
+            {
+                EndDialog(dialog, IDOK);
+                return TRUE;
+            }
+
+            return FALSE;
         }
 
         static INT_PTR CALLBACK SettingsProcedure(HWND dialog, UINT message, WPARAM wParam, LPARAM lParam)
@@ -1649,7 +1725,7 @@ namespace
 
             if (app != nullptr && message == WM_PAINT)
             {
-                app->PaintPanel();
+                app->PaintPanel(dialog);
                 return TRUE;
             }
 
@@ -1707,6 +1783,28 @@ namespace
                 const WORD command = LOWORD(wParam);
                 if (command == IDCANCEL)
                 {
+                    if (app->countdown_.State() == ReminderState::Running
+                        && app->countdown_.RemainingSeconds(GetTickCount64()) > 0)
+                    {
+                        const INT_PTR choice = DialogBoxParamW(app->instance, MAKEINTRESOURCEW(IDD_CONFIRM_EXIT),
+                            dialog, ConfirmExitProcedure, reinterpret_cast<LPARAM>(app));
+                        if (choice == -1)
+                        {
+                            WriteLog(L"Error", L"无法打开退出提示，保留当前计时。", GetLastError());
+                        }
+
+                        if (choice != IDOK)
+                        {
+                            return TRUE;
+                        }
+
+                        // 等待确认时，本轮可能已经结束或被用户暂停。
+                        if (app->countdown_.State() == ReminderState::Running)
+                        {
+                            app->TogglePause();
+                        }
+                    }
+
                     WriteLog(L"Info", L"点击关闭，退出休息提醒。");
                     PostMessageW(app->window, WM_CLOSE, 0, 0);
                     return TRUE;
@@ -1957,12 +2055,12 @@ namespace
             EndPaint(historyDialog_, &paint);
         }
 
-        void PaintPanel()
+        void PaintPanel(HWND dialog)
         {
             PAINTSTRUCT paint{};
-            HDC device = BeginPaint(dialog_, &paint);
+            HDC device = BeginPaint(dialog, &paint);
             RECT client{};
-            GetClientRect(dialog_, &client);
+            GetClientRect(dialog, &client);
             Gdiplus::Bitmap bitmap(client.right, client.bottom, PixelFormat32bppARGB);
             Gdiplus::Graphics graphics(&bitmap);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -1970,30 +2068,40 @@ namespace
 
             DrawWoodFrame(graphics, client, (std::max)(1.0f, PanelTextSize() / 12));
 
-            //1. 用对话框坐标对齐标题图标、手账分隔线和间隔输入框。
+            //1. 主面板和退出提示共用番茄图标和木框。
             RECT icon{ 12, 10, 21, 18 };
-            RECT dividers{ 12, 113, 172, 156 };
-            RECT input{ 122, 161, 153, 176 };
-            MapDialogRect(dialog_, &icon);
-            MapDialogRect(dialog_, &dividers);
-            MapDialogRect(dialog_, &input);
-
+            MapDialogRect(dialog, &icon);
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
             DrawTomato(graphics, static_cast<float>(icon.left), static_cast<float>(icon.top),
                 static_cast<float>(icon.right - icon.left));
 
+            //2. 分隔线和输入框按各自窗口的控件位置绘制。
             Gdiplus::Pen line(Gdiplus::Color(255, 196, 151, 91), 1.0f);
-            graphics.DrawLine(&line, dividers.left, dividers.top, dividers.right, dividers.top);
-            graphics.DrawLine(&line, dividers.left, dividers.bottom, dividers.right, dividers.bottom);
-            DrawRoundedRectangle(graphics, Gdiplus::RectF(static_cast<float>(input.left),
-                static_cast<float>(input.top), static_cast<float>(input.right - input.left),
-                static_cast<float>(input.bottom - input.top)), 0,
-                Gdiplus::Color(255, 255, 245, 212), Gdiplus::Color(255, 156, 103, 53));
+            if (dialog == dialog_)
+            {
+                RECT dividers{ 12, 113, 172, 156 };
+                RECT input{ 122, 161, 153, 176 };
+                MapDialogRect(dialog, &dividers);
+                MapDialogRect(dialog, &input);
+
+                graphics.DrawLine(&line, dividers.left, dividers.top, dividers.right, dividers.top);
+                graphics.DrawLine(&line, dividers.left, dividers.bottom, dividers.right, dividers.bottom);
+                DrawRoundedRectangle(graphics, Gdiplus::RectF(static_cast<float>(input.left),
+                    static_cast<float>(input.top), static_cast<float>(input.right - input.left),
+                    static_cast<float>(input.bottom - input.top)), 0,
+                    Gdiplus::Color(255, 255, 245, 212), Gdiplus::Color(255, 156, 103, 53));
+            }
+            else
+            {
+                RECT divider{ 12, 24, 152, 24 };
+                MapDialogRect(dialog, &divider);
+                graphics.DrawLine(&line, divider.left, divider.top, divider.right, divider.top);
+            }
 
             Gdiplus::Graphics target(device);
             target.DrawImage(&bitmap, 0, 0);
             target.Flush(Gdiplus::FlushIntentionSync);
-            EndPaint(dialog_, &paint);
+            EndPaint(dialog, &paint);
         }
 
         float PanelTextSize() const
@@ -2065,7 +2173,7 @@ namespace
             //1. 正文统一绘制，避免系统主题改变字体和文字颜色。
             const bool timer = item.CtlID == IDC_REMAINING;
             const bool heading = item.CtlID == IDC_TITLE || item.CtlID == IDC_SECTION
-                || item.CtlID == IDC_STATS_TITLE || item.CtlID == IDC_MONTH_TITLE;
+                || item.CtlID == IDC_STATS_TITLE || item.CtlID == IDC_MONTH_TITLE || item.CtlID == IDC_EXIT_QUESTION;
             float size = PanelTextSize();
             if (timer)
             {
@@ -2147,7 +2255,7 @@ namespace
             {
                 format.SetAlignment(Gdiplus::StringAlignmentFar);
             }
-            else if (item.CtlID == IDC_GUIDANCE || item.CtlID == IDC_MONTH_TITLE
+            else if (item.CtlID == IDC_GUIDANCE || item.CtlID == IDC_MONTH_TITLE || item.CtlID == IDC_EXIT_QUESTION
                 || (item.CtlID >= IDC_WEEK_FIRST && item.CtlID < IDC_WEEK_FIRST + 7))
             {
                 format.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -2224,13 +2332,14 @@ namespace
                 return;
             }
 
-            //1. 开始计时和确认恢复用番茄红，其他操作使用木色按钮。
+            //1. 主要操作用番茄红，次要操作用木色。
             const bool disabled = (item.itemState & ODS_DISABLED) != 0;
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
             const bool hovered = !disabled && hoveredButton_ == item.hwndItem;
-            const bool primary = item.CtlID == IDC_ACTION || (item.CtlID == IDC_IMPORT && !pendingImport_.empty());
+            const bool primary = item.CtlID == IDC_ACTION || item.CtlID == IDC_EXIT_CONFIRM
+                || (item.CtlID == IDC_IMPORT && !pendingImport_.empty());
             const bool historyLink = item.CtlID == IDC_HISTORY;
-            const bool secondary = item.CtlID == IDOK || item.CtlID == IDC_IMPORT
+            const bool secondary = item.CtlID == IDOK || item.CtlID == IDC_EXIT_CANCEL || item.CtlID == IDC_IMPORT
                 || item.CtlID == IDC_EXPORT || item.CtlID == IDC_TODAY
                 || (item.CtlID >= IDC_PREV_YEAR && item.CtlID <= IDC_NEXT_YEAR);
             const Gdiplus::Color backdrop = PanelBackground;
