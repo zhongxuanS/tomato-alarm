@@ -778,6 +778,25 @@ namespace
             RefreshPanel(now);
         }
 
+        void FinishEarly()
+        {
+            //1. 选择菜单项时可能已经到期，不能重复记一个番茄。
+            const ULONGLONG now = GetTickCount64();
+            if (!countdown_.FinishEarly(now))
+            {
+                return;
+            }
+
+            //2. 按新的截止时间结算本轮，沿用到期时的保存流程。
+            statistics_.BeginRound(countdown_.Deadline());
+            UpdateStatistics(now);
+
+            WriteLog(L"Info", L"提前完成本轮，开始休息。");
+            RefreshTray(now);
+            RefreshPanel(now);
+            RefreshHistory();
+        }
+
         void ShowTrayMenu(POINT point)
         {
             //1. 菜单保留文字名称和系统交互，只接管外观绘制。
@@ -793,12 +812,15 @@ namespace
             wchar_t pauseLabel[8]{};
             wcscpy_s(pauseLabel, countdown_.State() == ReminderState::Paused ? L"继续计时" : L"暂停计时");
             MSAAMENUINFO pauseInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::wcslen(pauseLabel)), pauseLabel };
+            wchar_t finishLabel[] = L"提前完成";
+            MSAAMENUINFO finishInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(finishLabel) - 1), finishLabel };
             wchar_t exitLabel[] = L"退出";
             MSAAMENUINFO nextInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::wcslen(nextLabel)), nextLabel };
             MSAAMENUINFO exitInfo{ MSAA_MENU_SIG, static_cast<DWORD>(std::size(exitLabel) - 1), exitLabel };
             HMENU menu = CreatePopupMenu();
             if (menu == nullptr || !AppendMenuW(menu, MF_STRING, IDM_NEXT, nextLabel)
                 || (canPause && !AppendMenuW(menu, MF_STRING, IDM_PAUSE, pauseLabel))
+                || (canPause && !AppendMenuW(menu, MF_STRING, IDM_FINISH_EARLY, finishLabel))
                 || !AppendMenuW(menu, MF_STRING, IDM_EXIT, exitLabel))
             {
                 DWORD error = GetLastError();
@@ -824,11 +846,14 @@ namespace
             itemStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&nextInfo);
             MENUITEMINFOW pauseStyle = itemStyle;
             pauseStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&pauseInfo);
+            MENUITEMINFOW finishStyle = itemStyle;
+            finishStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&finishInfo);
             MENUITEMINFOW exitStyle = itemStyle;
             exitStyle.dwItemData = reinterpret_cast<ULONG_PTR>(&exitInfo);
             if (background == nullptr || !SetMenuInfo(menu, &style)
                 || !SetMenuItemInfoW(menu, IDM_NEXT, FALSE, &itemStyle)
                 || (canPause && !SetMenuItemInfoW(menu, IDM_PAUSE, FALSE, &pauseStyle))
+                || (canPause && !SetMenuItemInfoW(menu, IDM_FINISH_EARLY, FALSE, &finishStyle))
                 || !SetMenuItemInfoW(menu, IDM_EXIT, FALSE, &exitStyle))
             {
                 DWORD error = GetLastError();
@@ -894,6 +919,10 @@ namespace
             else if (command == IDM_PAUSE)
             {
                 TogglePause();
+            }
+            else if (command == IDM_FINISH_EARLY)
+            {
+                FinishEarly();
             }
             else if (command == IDM_EXIT)
             {
@@ -1632,7 +1661,7 @@ namespace
                 SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(app));
                 SetDlgItemInt(dialog, IDC_MINUTES, app->countdown_.IntervalMinutes(), FALSE);
                 SendDlgItemMessageW(dialog, IDC_MINUTES, EM_SETLIMITTEXT, 63, 0);
-                for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDC_PAUSE, IDOK, IDC_HISTORY })
+                for (int control : { IDC_MINIMIZE, IDCANCEL, IDC_ACTION, IDC_PAUSE, IDC_FINISH_EARLY, IDOK, IDC_HISTORY })
                 {
                     HWND button = GetDlgItem(dialog, control);
                     if (!SetWindowSubclass(button, ButtonProcedure, 1, reinterpret_cast<DWORD_PTR>(app)))
@@ -1825,6 +1854,12 @@ namespace
                 if (command == IDC_PAUSE)
                 {
                     app->TogglePause();
+                    return TRUE;
+                }
+
+                if (command == IDC_FINISH_EARLY)
+                {
+                    app->FinishEarly();
                     return TRUE;
                 }
 
@@ -2175,7 +2210,8 @@ namespace
             const bool heading = item.CtlID == IDC_TITLE || item.CtlID == IDC_SECTION
                 || item.CtlID == IDC_STATS_TITLE || item.CtlID == IDC_MONTH_TITLE || item.CtlID == IDC_EXIT_QUESTION;
             float size = PanelTextSize();
-            if (timer)
+            // 分钟数达到三位时用正文字号，给右侧两个按钮留出空间。
+            if (timer && GetWindowTextLengthW(item.hwndItem) <= 5)
             {
                 size *= 1.8f;
             }
@@ -2493,7 +2529,7 @@ namespace
             //1. 每种状态都说明当前情况，并给出下一步操作。
             const ReminderState state = countdown_.State();
             const wchar_t* title = L"正在计时";
-            const wchar_t* guidance = L"本轮结束后会提醒你休息。";
+            const wchar_t* guidance = L"提前完成记 1 个番茄，并开始休息。";
             const std::uint64_t seconds = state == ReminderState::Resting
                 ? countdown_.RestSeconds(now) : countdown_.RemainingSeconds(now);
             wchar_t remaining[32]{};
@@ -2528,17 +2564,22 @@ namespace
             };
 
             const bool canPause = state == ReminderState::Running || state == ReminderState::Paused;
-            HWND pause = GetDlgItem(dialog_, IDC_PAUSE);
-            const bool pauseVisible = (GetWindowLongPtrW(pause, GWL_STYLE) & WS_VISIBLE) != 0;
-            if (pauseVisible != canPause)
+            for (int control : { IDC_PAUSE, IDC_FINISH_EARLY })
             {
-                if (!canPause && GetFocus() == pause)
+                HWND button = GetDlgItem(dialog_, control);
+                const bool visible = (GetWindowLongPtrW(button, GWL_STYLE) & WS_VISIBLE) != 0;
+                if (visible == canPause)
+                {
+                    continue;
+                }
+
+                if (!canPause && GetFocus() == button)
                 {
                     SetFocus(GetDlgItem(dialog_, IDC_ACTION));
                 }
 
-                EnableWindow(pause, canPause);
-                ShowWindow(pause, canPause ? SW_SHOWNA : SW_HIDE);
+                EnableWindow(button, canPause);
+                ShowWindow(button, canPause ? SW_SHOWNA : SW_HIDE);
             }
 
             updateText(IDC_PAUSE, state == ReminderState::Paused ? L"继续" : L"暂停");

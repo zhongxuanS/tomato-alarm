@@ -110,6 +110,21 @@ public:
         }
     }
 
+    bool FinishEarly(std::uint64_t now)
+    {
+        //1. 已到期或正在休息时，保留原来的完成时间和休息起点。
+        if (RemainingSeconds(now) == 0)
+        {
+            return false;
+        }
+
+        //2. 把点击时刻作为本轮截止时间，直接开始休息。
+        deadline_ = now;
+        state_ = ReminderState::Alerting;
+        Click(now);
+        return true;
+    }
+
     void Click(std::uint64_t now)
     {
         if (state_ == ReminderState::Alerting)

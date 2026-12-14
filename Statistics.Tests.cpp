@@ -156,6 +156,37 @@ int main()
     assert(runningRestore.Advance(5 * minute, noon + 4 * minute, 0));
     assert(runningRestore.Total().pomodoros == 4);
 
-    std::cout << "PASS: completion, restart, rest, midnight, year boundary, persistence, invalid history, restore without timer reset.\n";
+    //9. 计时和暂停时都能提前完成。重复点击不多记番茄，也不重置休息时间。
+    for (bool pause : { false, true })
+    {
+        Countdown early(5, 0);
+        Statistics history(early.Deadline());
+        if (pause)
+        {
+            early.TogglePause(minute);
+        }
+
+        const auto now = pause ? 6 * minute : 2 * minute;
+        const bool finished = early.FinishEarly(now);
+        assert(finished);
+        assert(early.State() == ReminderState::Resting);
+        assert(early.Deadline() == now);
+
+        history.BeginRound(early.Deadline());
+        assert(history.Advance(now, noon, early.RestMilliseconds(now)));
+        assert(!early.FinishEarly(now + 500));
+        assert(!history.Advance(now + 1000, noon + 1000, early.RestMilliseconds(now + 1000)));
+        assert(history.Day(20261211).pomodoros == 1);
+        assert(history.Total().restMilliseconds == 1000);
+    }
+
+    //10. 打开菜单后刚好到期，仍按正常到期处理。
+    Countdown due(1, 0);
+    assert(!due.FinishEarly(minute));
+    due.Advance(minute);
+    assert(!due.FinishEarly(minute + 1));
+    assert(due.State() == ReminderState::Alerting);
+
+    std::cout << "PASS: completion, early finish, restart, rest, midnight, year boundary, persistence, invalid history, restore without timer reset.\n";
     return 0;
 }
