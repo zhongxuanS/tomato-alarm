@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <uxtheme.h>
 #include <objidl.h>
 #include <oleacc.h>
 #include <gdiplus.h>
@@ -285,24 +286,64 @@ namespace
         }
     }
 
-    std::wstring FormatStatistics(const DayStatistics& day)
+    std::wstring FormatRestDuration(const DayStatistics& day)
     {
         const std::uint64_t seconds = day.restMilliseconds / 1000;
         wchar_t duration[64]{};
-        swprintf_s(duration, L"%llu:%02llu:%02llu", seconds / 3600, seconds / 60 % 60, seconds % 60);
-        return std::to_wstring(day.pomodoros) + L" 个番茄 · 休息 " + duration;
+        swprintf_s(duration, L"%02llu:%02llu:%02llu", seconds / 3600, seconds / 60 % 60, seconds % 60);
+        return duration;
+    }
+
+    std::wstring FormatStatistics(const DayStatistics& day)
+    {
+        return std::to_wstring(day.pomodoros) + L" 个番茄 · 休息 " + FormatRestDuration(day);
+    }
+
+    void DrawTomato(Gdiplus::Graphics& graphics, float left, float top, float size)
+    {
+        //1. 标题、手账和日历使用同一个像素番茄。
+        constexpr char rows[][9] =
+        {
+            "00004000", "00444040", "01344410", "12222221",
+            "12522231", "12222331", "01333310", "00111100"
+        };
+        const Gdiplus::Color colors[] =
+        {
+            Gdiplus::Color(0, 0, 0, 0), Gdiplus::Color(255, 115, 51, 24),
+            Gdiplus::Color(255, 219, 83, 44), Gdiplus::Color(255, 180, 60, 28),
+            Gdiplus::Color(255, 84, 117, 53), Gdiplus::Color(255, 255, 219, 151)
+        };
+
+        Gdiplus::SolidBrush brush(colors[0]);
+        for (int y = 0; y < 8; ++y)
+        {
+            for (int x = 0; x < 8; ++x)
+            {
+                const int index = rows[y][x] - '0';
+                if (index == 0)
+                {
+                    continue;
+                }
+
+                brush.SetColor(colors[index]);
+                const int x1 = static_cast<int>(left + x * size / 8);
+                const int y1 = static_cast<int>(top + y * size / 8);
+                graphics.FillRectangle(&brush, x1, y1, static_cast<int>(left + (x + 1) * size / 8) - x1,
+                    static_cast<int>(top + (y + 1) * size / 8) - y1);
+            }
+        }
     }
 
     void DrawPixelTime(Gdiplus::Graphics& graphics, const std::wstring& text,
         const Gdiplus::Rect& bounds, Gdiplus::Color color)
     {
-        //1. 数字和冒号共用 3 × 5 点阵，按整数倍居中，避免方块边缘模糊。
+        //1. 数字使用 3 × 5 点阵，给冒号留出两列，按整数倍居中。
         constexpr unsigned char glyphs[][5] =
         {
             {7, 5, 5, 5, 7}, {2, 6, 2, 2, 7}, {7, 1, 7, 4, 7},
             {7, 1, 7, 1, 7}, {5, 5, 7, 1, 1}, {7, 4, 7, 1, 7},
             {7, 4, 7, 5, 7}, {7, 1, 1, 1, 1}, {7, 5, 7, 5, 7},
-            {7, 5, 7, 1, 7}, {0, 1, 0, 1, 0}
+            {7, 5, 7, 1, 7}
         };
         if (text.empty() || text.find_first_not_of(L"0123456789:") != std::wstring::npos)
         {
@@ -310,7 +351,7 @@ namespace
         }
 
         const int columns = static_cast<int>(text.size()) * 4 - 1
-            - static_cast<int>(std::count(text.begin(), text.end(), L':')) * 2;
+            - static_cast<int>(std::count(text.begin(), text.end(), L':'));
         const int pixel = (std::min)(bounds.Width / columns, bounds.Height / 5);
         if (pixel <= 0)
         {
@@ -326,8 +367,18 @@ namespace
         //2. 每个亮点直接画成实心方块，托盘和面板使用同一套数字。
         for (wchar_t character : text)
         {
-            const int index = character == L':' ? 10 : character - L'0';
-            const int width = character == L':' ? 1 : 3;
+            if (character == L':')
+            {
+                const int dot = pixel + pixel / 3;
+                const int x = left + (2 * pixel - dot) / 2;
+                graphics.FillRectangle(&brush, x, top + 2 * pixel - dot, dot, dot);
+                graphics.FillRectangle(&brush, x, top + 3 * pixel, dot, dot);
+                left += 3 * pixel;
+                continue;
+            }
+
+            const int index = character - L'0';
+            constexpr int width = 3;
             for (int row = 0; row < 5; ++row)
             {
                 for (int column = 0; column < width; ++column)
@@ -633,6 +684,48 @@ namespace
             else
             {
                 WriteLog(L"Warning", L"测量菜单文字失败，保留按字数计算的宽度，GDI+ 状态码。", status);
+            }
+        }
+
+        void DrawItem(const DRAWITEMSTRUCT& item)
+        {
+            //1. 先在内存中画好背景和内容，再一次显示，避免刷新时短暂露出底色。
+            DRAWITEMSTRUCT buffered = item;
+            HPAINTBUFFER paint = BeginBufferedPaint(item.hDC, &item.rcItem, BPBF_COMPATIBLEBITMAP,
+                nullptr, &buffered.hDC);
+            if (paint != nullptr)
+            {
+                DrawItemContent(buffered);
+
+                if (SUCCEEDED(EndBufferedPaint(paint, TRUE)))
+                {
+                    return;
+                }
+            }
+
+            //2. 缓冲区不可用时，沿用原来的绘制方式。
+            DrawItemContent(item);
+        }
+
+        void DrawItemContent(const DRAWITEMSTRUCT& item)
+        {
+            const int saved = SaveDC(item.hDC);
+            if (item.CtlType == ODT_MENU)
+            {
+                DrawTrayMenu(item);
+            }
+            else if (item.CtlType == ODT_STATIC)
+            {
+                DrawPanelText(item);
+            }
+            else
+            {
+                DrawPanelButton(item);
+            }
+
+            if (saved != 0)
+            {
+                RestoreDC(item.hDC, saved);
             }
         }
 
@@ -1081,7 +1174,7 @@ namespace
 
             calendar_.Select(Statistics::DateKey(WallMilliseconds()));
             CancelHistoryImport();
-            SetHistoryMessage(L"小番茄表示当天有记录，可切换月份或年份查看。");
+            SetHistoryMessage(L"绿框：今天，红底：选中日期，小番茄：当天有记录。");
             RefreshHistory();
             ShowWindow(historyDialog_, SW_SHOW);
             SetForegroundWindow(historyDialog_);
@@ -1276,22 +1369,7 @@ namespace
 
             if (message == WM_DRAWITEM)
             {
-                const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
-                const int saved = SaveDC(item.hDC);
-                if (item.CtlType == ODT_STATIC)
-                {
-                    app->DrawPanelText(item);
-                }
-                else
-                {
-                    app->DrawPanelButton(item);
-                }
-
-                if (saved != 0)
-                {
-                    RestoreDC(item.hDC, saved);
-                }
-
+                app->DrawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
                 SetWindowLongPtrW(dialog, DWLP_MSGRESULT, TRUE);
                 return TRUE;
             }
@@ -1577,22 +1655,7 @@ namespace
 
             if (app != nullptr && message == WM_DRAWITEM)
             {
-                const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
-                const int savedDevice = SaveDC(item.hDC);
-                if (item.CtlType == ODT_STATIC)
-                {
-                    app->DrawPanelText(item);
-                }
-                else
-                {
-                    app->DrawPanelButton(item);
-                }
-
-                if (savedDevice != 0)
-                {
-                    RestoreDC(item.hDC, savedDevice);
-                }
-
+                app->DrawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
                 SetWindowLongPtrW(dialog, DWLP_MSGRESULT, TRUE);
                 return TRUE;
             }
@@ -1737,8 +1800,9 @@ namespace
         void SetPanelStatus(const std::wstring& text, bool error = false)
         {
             statusError_ = error;
+            statusUntil_ = error ? 0 : GetTickCount64() + 3500;
             SetDlgItemTextW(dialog_, IDC_SAVE_STATUS, text.c_str());
-            InvalidateRect(GetDlgItem(dialog_, IDC_SAVE_STATUS), nullptr, TRUE);
+            InvalidateRect(GetDlgItem(dialog_, IDC_SAVE_STATUS), nullptr, FALSE);
         }
 
         void CreatePanelShadow()
@@ -1906,13 +1970,21 @@ namespace
 
             DrawWoodFrame(graphics, client, (std::max)(1.0f, PanelTextSize() / 12));
 
-            //1. 用分隔线区分计时和设置，只为输入框绘制边框。
-            RECT divider{ 12, 78, 172, 78 };
-            RECT input{ 80, 81, 110, 96 };
-            MapDialogRect(dialog_, &divider);
+            //1. 用对话框坐标对齐标题图标、手账分隔线和间隔输入框。
+            RECT icon{ 12, 10, 21, 18 };
+            RECT dividers{ 12, 113, 172, 156 };
+            RECT input{ 122, 161, 153, 176 };
+            MapDialogRect(dialog_, &icon);
+            MapDialogRect(dialog_, &dividers);
             MapDialogRect(dialog_, &input);
+
+            graphics.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+            DrawTomato(graphics, static_cast<float>(icon.left), static_cast<float>(icon.top),
+                static_cast<float>(icon.right - icon.left));
+
             Gdiplus::Pen line(Gdiplus::Color(255, 196, 151, 91), 1.0f);
-            graphics.DrawLine(&line, divider.left, divider.top, divider.right, divider.bottom);
+            graphics.DrawLine(&line, dividers.left, dividers.top, dividers.right, dividers.top);
+            graphics.DrawLine(&line, dividers.left, dividers.bottom, dividers.right, dividers.bottom);
             DrawRoundedRectangle(graphics, Gdiplus::RectF(static_cast<float>(input.left),
                 static_cast<float>(input.top), static_cast<float>(input.right - input.left),
                 static_cast<float>(input.bottom - input.top)), 0,
@@ -1937,8 +2009,59 @@ namespace
             return pixelFontReady_ ? (std::max)(12.0f, static_cast<int>(size / 12.0f + 0.5f) * 12.0f) : size;
         }
 
+        void DrawToday(const DRAWITEMSTRUCT& item)
+        {
+            //1. 标签和数值共用左右两列，按手账区域的实际大小缩放。
+            Gdiplus::Graphics graphics(item.hDC);
+            graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintSingleBitPerPixelGridFit);
+            const float width = static_cast<float>(item.rcItem.right - item.rcItem.left);
+            const float height = static_cast<float>(item.rcItem.bottom - item.rcItem.top);
+            const float scale = (std::min)(width / 280, height / 102);
+            DrawRoundedRectangle(graphics, Gdiplus::RectF(0, 0, width - 1, height - 1), 0,
+                Gdiplus::Color(255, 246, 217, 158), Gdiplus::Color(255, 194, 139, 76));
+
+            const DayStatistics day = statistics_.Day(Statistics::DateKey(WallMilliseconds()));
+            Gdiplus::Font label(pixelFontReady_ ? L"Fusion Pixel 12px Prop zh-Hans" : L"Microsoft YaHei UI",
+                PanelTextSize(), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel, pixelFontReady_ ? &pixelFonts_ : nullptr);
+            Gdiplus::SolidBrush text(Gdiplus::Color(255, 128, 87, 48));
+            const float left = 12 * scale;
+            const float right = width - 119 * scale;
+            graphics.DrawString(L"完成番茄", -1, &label, Gdiplus::PointF(left, 12 * scale), &text);
+            graphics.DrawString(L"休息时长", -1, &label, Gdiplus::PointF(right, 12 * scale), &text);
+
+            //2. 用等宽数字显示数量和休息时长，秒数变化时保持各位对齐。
+            const std::wstring count = std::to_wstring(day.pomodoros);
+            const std::wstring duration = FormatRestDuration(day);
+            Gdiplus::Font number(L"Consolas", 23 * scale, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush ink(Gdiplus::Color(255, 88, 51, 28));
+            const Gdiplus::PointF position(left, 31 * scale);
+            Gdiplus::RectF bounds;
+            graphics.MeasureString(count.c_str(), -1, &number, position, &bounds);
+            graphics.DrawString(count.c_str(), -1, &number, position, &ink);
+            graphics.DrawString(L"个", -1, &label, Gdiplus::PointF(bounds.GetRight(), 40 * scale), &text);
+            graphics.DrawString(duration.c_str(), -1, &number, Gdiplus::PointF(right, position.Y), &ink);
+
+            //3. 最多画 11 个番茄，多出的用省略号表示。
+            constexpr int limit = 11;
+            for (int i = 0; i < limit && static_cast<std::uint64_t>(i) < day.pomodoros; ++i)
+            {
+                DrawTomato(graphics, left + i * 22 * scale, 70 * scale, 18 * scale);
+            }
+
+            if (day.pomodoros > limit)
+            {
+                graphics.DrawString(L"...", -1, &label, Gdiplus::PointF(left + limit * 22 * scale, 70 * scale), &text);
+            }
+        }
+
         void DrawPanelText(const DRAWITEMSTRUCT& item)
         {
+            if (item.CtlID == IDC_TODAY_STATS && historyLoaded_)
+            {
+                DrawToday(item);
+                return;
+            }
+
             //1. 正文统一绘制，避免系统主题改变字体和文字颜色。
             const bool timer = item.CtlID == IDC_REMAINING;
             const bool heading = item.CtlID == IDC_TITLE || item.CtlID == IDC_SECTION
@@ -1953,18 +2076,17 @@ namespace
                 size *= 1.15f;
             }
 
-            if (item.CtlID == IDC_FOOTER || item.CtlID == IDC_HISTORY_STATUS)
-            {
-                size *= 0.85f;
-            }
-
             if (pixelFontReady_)
             {
                 size = (std::max)(12.0f, static_cast<int>(size / 12.0f) * 12.0f);
             }
 
             Gdiplus::Color color(255, 128, 87, 48);
-            if (timer || heading)
+            if (item.CtlID == IDC_STATS_TITLE && !historyError_.empty())
+            {
+                color = Gdiplus::Color(255, 190, 48, 40);
+            }
+            else if (timer || heading)
             {
                 color = Gdiplus::Color(255, 88, 51, 28);
             }
@@ -1974,7 +2096,6 @@ namespace
                     ? Gdiplus::Color(255, 71, 112, 45) : Gdiplus::Color(255, 177, 73, 42);
             }
             else if ((item.CtlID == IDC_SAVE_STATUS && statusError_)
-                || (item.CtlID == IDC_HISTORY_STATUS && !historyError_.empty())
                 || (item.CtlID == IDC_HISTORY_MESSAGE && historyMessageError_))
             {
                 color = Gdiplus::Color(255, 190, 48, 40);
@@ -2016,7 +2137,17 @@ namespace
             format.SetLineAlignment(item.CtlID == IDC_SAVE_STATUS || item.CtlID == IDC_DAY_STATS
                 || item.CtlID == IDC_HISTORY_MESSAGE
                 ? Gdiplus::StringAlignmentNear : Gdiplus::StringAlignmentCenter);
-            if (timer || item.CtlID == IDC_GUIDANCE || item.CtlID == IDC_STATE || item.CtlID == IDC_MONTH_TITLE
+            // 像素字体的小号半角冒号不清晰，只在绘制时改用全角冒号。
+            if (pixelFontReady_ && (item.CtlID == IDC_TOTAL_REST || item.CtlID == IDC_DAY_STATS))
+            {
+                std::replace(label, label + std::wcslen(label), L':', L'：');
+            }
+
+            if (item.CtlID == IDC_TOTAL_REST)
+            {
+                format.SetAlignment(Gdiplus::StringAlignmentFar);
+            }
+            else if (item.CtlID == IDC_GUIDANCE || item.CtlID == IDC_MONTH_TITLE
                 || (item.CtlID >= IDC_WEEK_FIRST && item.CtlID < IDC_WEEK_FIRST + 7))
             {
                 format.SetAlignment(Gdiplus::StringAlignmentCenter);
@@ -2047,11 +2178,12 @@ namespace
             graphics.FillRectangle(&background, item.rcItem.left, item.rcItem.top,
                 item.rcItem.right - item.rcItem.left, item.rcItem.bottom - item.rcItem.top);
 
-            //1. 选中日期用番茄红，今天用木色外框，相邻月份保留淡色日期。
-            if (selected || hovered || date == Statistics::DateKey(WallMilliseconds()))
+            //1. 今天用绿框标记，选中日期用红底，两种标记可以同时显示。
+            const bool today = date == Statistics::DateKey(WallMilliseconds());
+            if (selected || hovered || today)
             {
-                const float width = hovered ? 2 * pixel : pixel;
-                Gdiplus::Pen border(Gdiplus::Color(255, 82, 43, 29), width);
+                const float width = (today || hovered) ? 2 * pixel : pixel;
+                Gdiplus::Pen border(today ? Gdiplus::Color(255, 71, 112, 45) : Gdiplus::Color(255, 82, 43, 29), width);
                 graphics.DrawRectangle(&border, item.rcItem.left + width / 2, item.rcItem.top + width / 2,
                     item.rcItem.right - item.rcItem.left - width, item.rcItem.bottom - item.rcItem.top - width);
             }
@@ -2066,18 +2198,13 @@ namespace
             const std::wstring label = std::to_wstring(date % 100);
             graphics.DrawString(label.c_str(), -1, &font, Gdiplus::RectF(static_cast<float>(item.rcItem.left),
                 static_cast<float>(item.rcItem.top), static_cast<float>(item.rcItem.right - item.rcItem.left),
-                static_cast<float>(item.rcItem.bottom - item.rcItem.top) - 5 * pixel), &format, &foreground);
+                static_cast<float>(item.rcItem.bottom - item.rcItem.top) - 9 * pixel), &format, &foreground);
 
             //2. 有番茄或休息记录就画一个像素番茄，不把长时间休息误显示为空白。
             if (recorded)
             {
-                const float x = (item.rcItem.left + item.rcItem.right) / 2.0f;
-                const float y = item.rcItem.bottom - 4 * pixel;
-                Gdiplus::SolidBrush tomato(Gdiplus::Color(255, 224, 89, 43));
-                Gdiplus::SolidBrush leaf(Gdiplus::Color(255, 78, 115, 45));
-                graphics.FillRectangle(&tomato, x - 2 * pixel, y, 4 * pixel, 2 * pixel);
-                graphics.FillRectangle(&tomato, x - pixel, y - pixel, 2 * pixel, 4 * pixel);
-                graphics.FillRectangle(&leaf, x - pixel, y - pixel, 2 * pixel, pixel);
+                const float size = 10 * pixel;
+                DrawTomato(graphics, (item.rcItem.left + item.rcItem.right - size) / 2, item.rcItem.bottom - size - 3 * pixel, size);
             }
 
             graphics.Flush(Gdiplus::FlushIntentionSync);
@@ -2102,7 +2229,8 @@ namespace
             const bool pressed = (item.itemState & ODS_SELECTED) != 0;
             const bool hovered = !disabled && hoveredButton_ == item.hwndItem;
             const bool primary = item.CtlID == IDC_ACTION || (item.CtlID == IDC_IMPORT && !pendingImport_.empty());
-            const bool secondary = item.CtlID == IDOK || item.CtlID == IDC_HISTORY || item.CtlID == IDC_IMPORT
+            const bool historyLink = item.CtlID == IDC_HISTORY;
+            const bool secondary = item.CtlID == IDOK || item.CtlID == IDC_IMPORT
                 || item.CtlID == IDC_EXPORT || item.CtlID == IDC_TODAY
                 || (item.CtlID >= IDC_PREV_YEAR && item.CtlID <= IDC_NEXT_YEAR);
             const Gdiplus::Color backdrop = PanelBackground;
@@ -2191,8 +2319,20 @@ namespace
                 return;
             }
 
-            DrawRoundedRectangle(graphics, Gdiplus::RectF(item.rcItem.left + 1.0f, item.rcItem.top + 1.0f,
-                width - 2, height - 2), 0, fill, border);
+            if (historyLink && !hovered && !pressed)
+            {
+                const float x = width * 0.87f;
+                const float y = height / 2;
+                Gdiplus::Pen pen(border);
+                graphics.DrawLine(&pen, width * 0.2f, height * 0.79f, width * 0.8f, height * 0.79f);
+                graphics.DrawLine(&pen, x, y - height / 8, x + height / 8, y);
+                graphics.DrawLine(&pen, x + height / 8, y, x, y + height / 8);
+            }
+            else
+            {
+                DrawRoundedRectangle(graphics, Gdiplus::RectF(item.rcItem.left + 1.0f, item.rcItem.top + 1.0f,
+                    width - 2, height - 2), 0, fill, border);
+            }
 
             if (hovered || pressed)
             {
@@ -2274,20 +2414,52 @@ namespace
                 if (std::wcscmp(current, text) != 0)
                 {
                     SetDlgItemTextW(dialog_, control, text);
-                    InvalidateRect(GetDlgItem(dialog_, control), nullptr, TRUE);
+                    InvalidateRect(GetDlgItem(dialog_, control), nullptr, FALSE);
                 }
             };
 
+            const bool canPause = state == ReminderState::Running || state == ReminderState::Paused;
+            HWND pause = GetDlgItem(dialog_, IDC_PAUSE);
+            const bool pauseVisible = (GetWindowLongPtrW(pause, GWL_STYLE) & WS_VISIBLE) != 0;
+            if (pauseVisible != canPause)
+            {
+                if (!canPause && GetFocus() == pause)
+                {
+                    SetFocus(GetDlgItem(dialog_, IDC_ACTION));
+                }
+
+                EnableWindow(pause, canPause);
+                ShowWindow(pause, canPause ? SW_SHOWNA : SW_HIDE);
+            }
+
             updateText(IDC_PAUSE, state == ReminderState::Paused ? L"继续" : L"暂停");
-            EnableWindow(GetDlgItem(dialog_, IDC_PAUSE), state == ReminderState::Running || state == ReminderState::Paused);
+            updateText(IDC_ACTION, canPause ? L"重新计时" : L"开始计时");
             updateText(IDC_STATE, title);
             updateText(IDC_REMAINING, remaining);
             updateText(IDC_GUIDANCE, guidance);
-            const std::wstring today = L"今日：" + FormatStatistics(statistics_.Day(Statistics::DateKey(WallMilliseconds())));
-            const std::wstring total = L"累计：" + FormatStatistics(statistics_.Total());
-            updateText(IDC_TODAY_STATS, historyLoaded_ ? today.c_str() : L"今日：历史暂不可用");
-            updateText(IDC_TOTAL_STATS, historyLoaded_ ? total.c_str() : L"累计：历史暂不可用");
-            updateText(IDC_HISTORY_STATUS, historyError_.empty() ? L"记录自动保存在本机" : L"历史未保存，请检查日志");
+
+            if (statusUntil_ != 0 && now >= statusUntil_)
+            {
+                updateText(IDC_SAVE_STATUS, L"");
+                statusUntil_ = 0;
+            }
+
+            //3. 区分历史读取失败和保存失败，防止把读取失败显示为零条记录。
+            if (!historyLoaded_)
+            {
+                updateText(IDC_STATS_TITLE, L"历史读取失败");
+                updateText(IDC_TODAY_STATS, L"今日：历史暂不可用，可从备份恢复。");
+                updateText(IDC_TOTAL_STATS, L"累计：历史暂不可用");
+                updateText(IDC_TOTAL_REST, L"");
+                return;
+            }
+
+            const DayStatistics today = statistics_.Day(Statistics::DateKey(WallMilliseconds()));
+            const DayStatistics total = statistics_.Total();
+            updateText(IDC_STATS_TITLE, historyError_.empty() ? L"今日手账" : L"历史未保存，请检查日志");
+            updateText(IDC_TODAY_STATS, (L"今日：" + FormatStatistics(today)).c_str());
+            updateText(IDC_TOTAL_STATS, (L"累计   " + std::to_wstring(total.pomodoros) + L" 个番茄").c_str());
+            updateText(IDC_TOTAL_REST, (L"休息   " + FormatRestDuration(total)).c_str());
         }
 
         void RefreshTray(ULONGLONG now)
@@ -2412,6 +2584,7 @@ namespace
         HWND shadow_ = nullptr;
         int shadowPadding_ = 0;
         bool statusError_ = false;
+        ULONGLONG statusUntil_ = 0;
         HICON icon_ = nullptr;
         std::wstring iconKey_;
         std::wstring tooltip_;
@@ -2454,7 +2627,7 @@ namespace
         case WM_DRAWITEM:
             if (reinterpret_cast<DRAWITEMSTRUCT*>(lParam)->CtlType == ODT_MENU)
             {
-                app->DrawTrayMenu(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
+                app->DrawItem(*reinterpret_cast<DRAWITEMSTRUCT*>(lParam));
                 return TRUE;
             }
             break;
@@ -2630,6 +2803,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     }
     else
     {
+        const HRESULT paintStatus = BufferedPaintInit();
         try
         {
             result = RunApplication(instance, directory);
@@ -2641,6 +2815,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             MultiByteToWideChar(CP_UTF8, 0, error.what(), -1, &detail[0], static_cast<int>(detail.size()));
             detail.resize(detail.size() - 1);
             WriteLog(L"Error", L"休息提醒发生异常，停止运行：" + detail);
+        }
+
+        if (SUCCEEDED(paintStatus))
+        {
+            BufferedPaintUnInit();
         }
     }
 

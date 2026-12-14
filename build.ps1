@@ -68,7 +68,7 @@ try
         throw '编译窗口资源失败。'
     }
 
-    & cl.exe @options "/Fo$object" "/Fe$executable" $source $resource /link /SUBSYSTEM:WINDOWS /MANIFEST:NO user32.lib shell32.lib gdiplus.lib gdi32.lib comctl32.lib comdlg32.lib
+    & cl.exe @options "/Fo$object" "/Fe$executable" $source $resource /link /SUBSYSTEM:WINDOWS /MANIFEST:NO user32.lib shell32.lib gdiplus.lib gdi32.lib uxtheme.lib comctl32.lib comdlg32.lib
     if ($LASTEXITCODE -ne 0)
     {
         throw 'C++ 程序编译失败。'
