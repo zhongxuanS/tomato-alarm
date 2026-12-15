@@ -23,6 +23,9 @@ int main()
     countdown.Click(10 * minute);
     assert(countdown.RemainingSeconds(10 * minute) == 2100);
 
+    Countdown longFocus(90, 0);
+    assert(longFocus.TimerText(0) == L"90:00");
+
     //2. 修改间隔不能打断本轮，下一轮才使用新值。
     countdown.SetIntervalMinutes(10);
     assert(countdown.RemainingSeconds(20 * minute) == 1500);
@@ -40,6 +43,11 @@ int main()
     countdown.SetIntervalMinutes(10);
     countdown.Click(121 * minute);
     assert(countdown.RestSeconds(121 * minute) == 60);
+
+    assert(countdown.TimerText(180 * minute - 1) == L"59:59");
+    assert(countdown.TimerText(180 * minute) == L"01:00:00");
+    assert(countdown.TimerText(181 * minute + 2000) == L"01:01:02");
+
     countdown.Advance(480 * minute);
     assert(countdown.RestSeconds(480 * minute) == 360 * 60);
 

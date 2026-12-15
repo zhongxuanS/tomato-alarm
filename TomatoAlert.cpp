@@ -805,8 +805,7 @@ namespace
             const bool canPause = countdown_.RemainingSeconds(menuNow) != 0;
             if (countdown_.State() == ReminderState::Resting)
             {
-                const std::uint64_t seconds = countdown_.RestSeconds(menuNow);
-                swprintf_s(nextLabel, L"开始计时（休息 %02llu:%02llu）", seconds / 60, seconds % 60);
+                swprintf_s(nextLabel, L"开始计时（休息 %ls）", countdown_.TimerText(menuNow).c_str());
             }
 
             wchar_t pauseLabel[8]{};
@@ -2530,10 +2529,6 @@ namespace
             const ReminderState state = countdown_.State();
             const wchar_t* title = L"正在计时";
             const wchar_t* guidance = L"提前完成记 1 个番茄，并开始休息。";
-            const std::uint64_t seconds = state == ReminderState::Resting
-                ? countdown_.RestSeconds(now) : countdown_.RemainingSeconds(now);
-            wchar_t remaining[32]{};
-            swprintf_s(remaining, L"%02llu:%02llu", seconds / 60, seconds % 60);
 
             if (state == ReminderState::Alerting)
             {
@@ -2585,7 +2580,7 @@ namespace
             updateText(IDC_PAUSE, state == ReminderState::Paused ? L"继续" : L"暂停");
             updateText(IDC_ACTION, canPause ? L"重新计时" : L"开始计时");
             updateText(IDC_STATE, title);
-            updateText(IDC_REMAINING, remaining);
+            updateText(IDC_REMAINING, countdown_.TimerText(now).c_str());
             updateText(IDC_GUIDANCE, guidance);
 
             if (statusUntil_ != 0 && now >= statusUntil_)

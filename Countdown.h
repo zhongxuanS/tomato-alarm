@@ -1,7 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cwchar>
+#include <iterator>
 #include <stdexcept>
+#include <string>
 
 enum class ReminderState
 {
@@ -82,6 +85,27 @@ public:
     std::uint64_t RestSeconds(std::uint64_t now) const
     {
         return RestMilliseconds(now) / 1000;
+    }
+
+    std::wstring TimerText(std::uint64_t now) const
+    {
+        //1. 休息时取已休息的秒数，其他状态取剩余秒数。
+        const bool resting = state_ == ReminderState::Resting;
+        const std::uint64_t seconds = resting ? RestSeconds(now) : RemainingSeconds(now);
+
+        //2. 休息满一小时后显示时分秒，专注倒计时保留总分钟数。
+        wchar_t text[32]{};
+        if (resting && seconds >= 3600)
+        {
+            std::swprintf(text, std::size(text), L"%02llu:%02llu:%02llu",
+                seconds / 3600, seconds / 60 % 60, seconds % 60);
+        }
+        else
+        {
+            std::swprintf(text, std::size(text), L"%02llu:%02llu", seconds / 60, seconds % 60);
+        }
+
+        return text;
     }
 
     void Advance(std::uint64_t now)
