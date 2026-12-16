@@ -409,10 +409,10 @@ namespace
             graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
             graphics.Clear(Gdiplus::Color(0, 0, 0, 0));
 
-            //2. 番茄闹钟按 16 × 16 像素绘制，到时交替显示透明帧。
-            if (label == L"tomato-clock")
+            //2. 到点时番茄闹钟交替显示和隐藏，休息时一直显示热茶杯。
+            if (label == L"tomato-clock" || label == L"tea-cup")
             {
-                constexpr char sprite[][17] =
+                static constexpr char tomatoClock[][17] =
                 {
                     "0000001100000000", "0000014410000000",
                     "0111014541011100", "1222101410122210",
@@ -423,7 +423,20 @@ namespace
                     "0012266666623100", "0001223333331000",
                     "0000111111110000", "0001100000011000"
                 };
-                // 调色板依次为透明、轮廓、番茄红、阴影、绿叶、嫩叶、表盘和高光。
+                static constexpr char teaCup[][17] =
+                {
+                    "0000600600600000", "0006606606600000",
+                    "0006006006000000", "0000600600600000",
+                    "0000000000000000", "0111111111110000",
+                    "0166666666611110", "0125522222412221",
+                    "0126522222410041", "0126522222410041",
+                    "0125522222414410", "0122222222411100",
+                    "0012222224100000", "0001444441000000",
+                    "0166666666661000", "0011111111110000"
+                };
+                const auto& sprite = label == L"tea-cup" ? teaCup : tomatoClock;
+
+                // 色号依次为透明、轮廓、主色、深红、深绿、嫩绿、米白和浅红。
                 const Gdiplus::Color palette[] =
                 {
                     Gdiplus::Color(0, 0, 0, 0), Gdiplus::Color(255, 65, 39, 38),
@@ -2625,9 +2638,9 @@ namespace
             }
             else if (countdown_.State() == ReminderState::Resting)
             {
-                label = L"tomato-clock";
+                label = L"tea-cup";
                 tooltip = L"正在休息，单击打开面板";
-                color = Gdiplus::Color(255, 236, 67, 64);
+                color = Gdiplus::Color(255, 82, 194, 127);
             }
             else if (paused)
             {
